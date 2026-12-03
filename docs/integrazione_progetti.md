@@ -2057,6 +2057,16 @@ sincronizzazioni future.
     sistema nuovo dei pesi, il memory guard su GPU, il piano che sposta
     moduli fra GPU, `--multi-gpu`), Windows, i download automatici, un video
     di controllo con un modello video.
+
+    Dopo il merge le build CUDA di master si fermavano in
+    `sd_device_memory()`, che upstream ha scritto chiamando direttamente il
+    driver NVIDIA (`cuCtxGetCurrent()` e `cuCtxSetCurrent()`). Nel fork il
+    driver si carica solo quando serve (`src/core/cuda_driver.cpp`), così la
+    libreria parte anche senza driver NVIDIA: ora anche quelle due chiamate
+    passano da lì. La build per CPU usata per le sincronizzazioni non compila
+    il codice CUDA, quindi alla prossima conviene cercare chiamate dirette al
+    driver (`cu` seguito da una maiuscola) fuori da `cuda_driver.cpp`, e
+    aspettare il job CUDA della CI prima di unire la PR.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
