@@ -46,7 +46,7 @@ cmake_link_libs() {
 LIBS=$(cmake_link_libs) || LIBS="$B/libstable-diffusion.a $B/ggml/src/libggml.a $B/ggml/src/libggml-cpu.a $B/ggml/src/libggml-base.a -ldl -lm -fopenmp -pthread"
 echo "linking with:$LIBS"
 FL="-std=c++17 -O1 -DGGML_MAX_NAME=160 -Isrc -Isrc/core -Iinclude -Ithirdparty -I$G"
-EX="examples/common/common.cpp examples/common/log.cpp examples/common/media_io.cpp examples/common/media_metadata.cpp examples/common/profile.cpp $T/zip.o"
+EX="examples/common/common.cpp examples/common/log.cpp examples/common/media_io.cpp examples/common/profile.cpp $T/zip.o"
 cc -c thirdparty/zip.c -o "$T/zip.o" >"$T/zip.compile.log" 2>&1 || { echo "thirdparty/zip.c does not build, see $T/zip.compile.log" >&2; exit 1; }
 
 failed=0

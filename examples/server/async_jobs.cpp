@@ -350,7 +350,7 @@ json make_async_job_json(const AsyncJobManager& manager, const AsyncGenerationJo
             {"stage", progress.stage},
             {"detail", progress.detail},
             {"pass", progress.sample_pass},
-            {"completed", progress.total > 0 ? json(progress.completed) : json(nullptr)},
+            {"completed", progress.total > 0 || progress.unit == "bytes" ? json(progress.completed) : json(nullptr)},
             {"total", progress.total > 0 ? json(progress.total) : json(nullptr)},
             {"unit", progress.unit.empty() ? json(nullptr) : json(progress.unit)},
             {"stage_elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(end - progress.stage_started).count()},
@@ -452,22 +452,26 @@ static bool prepare_native_job(ServerRuntime& runtime, AsyncGenerationJob& job, 
     const SDMode mode = job.kind == AsyncJobKind::VidGen ? VID_GEN : IMG_GEN;
     if (job.model) {
         auto model = std::move(job.model);
-        return set_current_model(runtime, std::move(*model), mode, error_message);
+        // Decode against the selected model first, so a clip that fails leaves the current model in place.
+        return decode_native_job_control_video(runtime, job, error_message, model->options.get(), true) &&
+               set_current_model(runtime, std::move(*model), mode, error_message);
     }
     auto body = std::move(job.request_body);
-    if (job.model_revision == runtime.models->revision)
-        return true;
-    // An earlier queued job can change the model and its defaults before this job starts.
-    if (!runtime_supports_generation_mode(runtime, mode)) {
-        error_message = unsupported_generation_mode_error(runtime, mode);
-        return false;
+    if (job.model_revision != runtime.models->revision) {
+        // An earlier queued job can change the model and its defaults before this job starts.
+        if (!runtime_supports_generation_mode(runtime, mode)) {
+            error_message = unsupported_generation_mode_error(runtime, mode);
+            return false;
+        }
+        try {
+            if (!parse_native_job_request(body, runtime, job, error_message))
+                return false;
+        } catch (const std::exception& error) {
+            error_message = error.what();
+            return false;
+        }
     }
-    try {
-        return parse_native_job_request(body, runtime, job, error_message);
-    } catch (const std::exception& error) {
-        error_message = error.what();
-        return false;
-    }
+    return decode_native_job_control_video(runtime, job, error_message, nullptr, true);
 }
 
 bool execute_img_gen_job(ServerRuntime& runtime,
@@ -619,15 +623,17 @@ bool execute_vid_gen_job(ServerRuntime& runtime,
                                                                              output_fps,
                                                                              job.vid_gen.output_compression,
                                                                              generated_audio,
-                                                                             str_params);
+                                                                             str_params,
+                                                                             &output_media_mime_type,
+                                                                             results.video_frames());
     free_sd_audio(generated_audio);
     if (video_bytes.empty()) {
-        return fail_with(failure, "failed to encode generated video container");
+        const auto* detail = sd_dgl_error();
+        return fail_with(failure, detail && *detail ? detail : "failed to encode generated video container");
     }
 
-    output_media_b64       = base64_encode(video_bytes);
-    output_media_mime_type = video_mime_type(job.vid_gen.output_format);
-    output_frame_count     = num_results;
+    output_media_b64   = base64_encode(video_bytes);
+    output_frame_count = num_results;
     return true;
 }
 
@@ -664,7 +670,9 @@ static json describe_dgl_media(const sd_dgl_result_t* result) {
             sd_dgl_value_get_bytes(data, &bytes, &size) != SD_STATUS_OK)
             throw std::runtime_error(sd_get_last_error());
         const std::string mime_type(mime_text, mime_size);
-        if (mime_type != "image/png" && mime_type != "video/webm" && mime_type != "video/x-msvideo")
+        if (mime_type != "image/png" && mime_type != "image/jpeg" && mime_type != "image/webp" &&
+            mime_type != "video/webm" && mime_type != "video/x-msvideo" && mime_type != "video/mp4" &&
+            mime_type != "audio/wav" && mime_type != "audio/flac" && mime_type != "audio/mpeg" && mime_type != "audio/mp4")
             return;
         json item = {{"name", name}, {"mime_type", mime_type}};
         if (size > remaining) {
@@ -818,15 +826,29 @@ namespace {
 }
 
 void configure_server_file_access(ServerModels& models, const SDSvrParams& params, const SDContextParams& config) {
-    auto& policy                 = models.file_access;
-    policy                       = {get_model_roots(params), fs::weakly_canonical(fs::current_path()) / "output", {}, {}};
-    models.workspace_file_access = policy;
+    auto& policy = models.file_access;
+    fs::path output_root =
+        params.output_dir.empty()
+            ? fs::weakly_canonical(fs::current_path()) / "output"
+            : fs::weakly_canonical(fs::absolute(fs::u8path(params.output_dir)));
+    if (output_root.has_relative_path() && !output_root.has_filename())
+        output_root = output_root.parent_path();
+    policy = {get_model_roots(params), output_root, {}, {}};
     for (const auto* directory : {&config.lora_model_dir, &config.hires_upscalers_dir})
         if (!directory->empty())
             policy.models.push_back(make_model_root(fs::u8path(*directory), false));
     for (const auto& entry : config.embedding_map)
         policy.configured_files.insert(model_path_key(fs::weakly_canonical(fs::absolute(fs::u8path(entry.second)))));
     add_startup_model_sources(policy, config);
+    // The DGL context gets a copy of the policy: take the snapshot after the
+    // enrichment, or graphs cannot read from --lora-model-dir / --hires-upscalers-dir.
+    models.workspace_file_access = policy;
+    if (params.download.autodl.value_or(false)) {
+        std::vector<fs::path> roots;
+        for (const auto& root : policy.models)
+            roots.push_back(root.path);
+        models.dgl_model_sources.emplace(params.download, std::move(roots));
+    }
 }
 
 bool apply_server_file_access(ServerModels& models, sd_ctx_t* ctx) {
@@ -842,6 +864,30 @@ static bool execute_dgl_job(ServerRuntime& runtime,
     sd_dgl_result_t* raw_result = nullptr;
     sd_status_t status          = SD_STATUS_OK;
     std::string error_message;
+    if (job.cancel.requested.load()) {
+        failure.code    = SD_ERROR_CANCELLED;
+        failure.message = "job cancelled by client";
+        return false;
+    }
+    // The missing models the script declares download before it takes a context.
+    if (job.dgl_allow_download && runtime.models->dgl_model_sources) {
+        if (sd_dgl_check(source.c_str(), false) != SD_STATUS_OK) {
+            failure.code    = SD_ERROR_INVALID_ARGUMENT;
+            failure.message = sd_dgl_error();
+            return false;
+        }
+        sd::download::Events events;
+        events.cancelled = [&job] { return job.cancel.requested.load(); };
+        events.log       = [](const std::string& message) { LOG_INFO("%s", message.c_str()); };
+        events.progress  = [&job](const sd::download::Progress& progress) {
+            update_job_progress(job, "downloading", progress.detail.c_str(), 0, progress.completed, progress.total, "bytes");
+        };
+        if (!runtime.models->dgl_model_sources->prepare(source, events)) {
+            failure.code    = SD_ERROR_CANCELLED;
+            failure.message = "job cancelled by client";
+            return false;
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(*runtime.sd_ctx_mutex);
         if (job.cancel.requested.load()) {
@@ -885,8 +931,6 @@ static bool execute_dgl_job(ServerRuntime& runtime,
 
 void AsyncJobManager::record_context_job_completion(const SDSvrParams& params) {
     const auto now = std::chrono::steady_clock::now();
-    if (params.weight_staging_ttl >= 0)
-        staging_deadline = now + std::chrono::seconds(params.weight_staging_ttl);
     if (params.weight_residency_ttl >= 0)
         residency_deadline = now + std::chrono::seconds(params.weight_residency_ttl);
 }
@@ -905,7 +949,7 @@ static void wait_for_job(ServerRuntime& runtime, std::unique_lock<std::mutex>& l
             manager.cv.wait_for(lock, std::chrono::seconds(1));
             continue;
         }
-        const auto deadline = std::min(manager.staging_deadline, manager.residency_deadline);
+        const auto deadline = manager.residency_deadline;
         if (deadline == disabled || manager.synchronous_jobs != 0) {
             manager.cv.wait(lock);
             continue;
@@ -917,11 +961,9 @@ static void wait_for_job(ServerRuntime& runtime, std::unique_lock<std::mutex>& l
         }
 
         // Keep job admission serialized with the idle check and the DGL release.
-        const bool unload  = now >= manager.residency_deadline;
         sd_status_t status = SD_STATUS_OK;
         const bool idle    = runtime.keeper->try_with_context([&](sd_ctx_t* ctx) {
-            auto* dgl = sd_ctx_get_dgl_ctx(ctx);
-            status    = unload ? sd_dgl_ctx_unload_models(dgl) : sd_dgl_ctx_release_staging(dgl);
+            status = sd_dgl_ctx_unload_models(sd_ctx_get_dgl_ctx(ctx));
         });
         if (!idle || status == SD_STATUS_BUSY) {
             manager.cv.wait_for(lock, std::chrono::milliseconds(100));
@@ -929,9 +971,7 @@ static void wait_for_job(ServerRuntime& runtime, std::unique_lock<std::mutex>& l
         }
         if (status != SD_STATUS_OK)
             LOG_WARN("idle weight release failed: %s", sd_dgl_error());
-        if (unload)
-            manager.residency_deadline = disabled;
-        manager.staging_deadline = disabled;
+        manager.residency_deadline = disabled;
     }
 }
 

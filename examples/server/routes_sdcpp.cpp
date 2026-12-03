@@ -66,7 +66,7 @@ static fs::path resolve_display_model_path(const ServerRuntime& runtime) {
     return {};
 }
 
-static json make_sample_params_json(const SDSampleParams& sample_params, const std::optional<std::vector<int>>& skip_layers, const std::optional<std::vector<float>>& custom_sigmas = {}) {
+static json make_sample_params_json(const SDSampleParams& sample_params, const std::optional<std::vector<int>>& skip_layers, const std::optional<std::vector<float>>& custom_sigmas) {
     const auto& guidance = sample_params.guidance;
     return {
         {"scheduler", sample_params.scheduler},
@@ -132,8 +132,8 @@ static json make_img_gen_defaults_json(const SDGenerationParams& defaults, const
     };
 }
 
-static json make_vid_gen_defaults_json(const SDGenerationParams& defaults, const std::string& output_format) {
-    return {
+static json make_vid_gen_defaults_json(const SDGenerationParams& defaults, const std::string& output_format, bool high_noise) {
+    json result = {
         {"prompt", defaults.prompt},
         {"negative_prompt", defaults.negative_prompt},
         {"clip_skip", defaults.clip_skip},
@@ -143,10 +143,8 @@ static json make_vid_gen_defaults_json(const SDGenerationParams& defaults, const
         {"seed", defaults.seed},
         {"video_frames", defaults.video_frames},
         {"fps", defaults.fps},
-        {"moe_boundary", defaults.moe_boundary},
         {"vace_strength", defaults.vace_strength},
         {"sample_params", make_sample_params_json(defaults.sample_params, defaults.skip_layers, defaults.custom_sigmas)},
-        {"high_noise_sample_params", make_sample_params_json(defaults.high_noise_sample_params, defaults.high_noise_skip_layers)},
         {"hires", make_hires_json(defaults)},
         {"vae_tiling_params", make_vae_tiling_json(defaults.vae_tiling_params)},
         {"cache_mode", defaults.cache_mode},
@@ -156,6 +154,15 @@ static json make_vid_gen_defaults_json(const SDGenerationParams& defaults, const
         {"output_format", output_format},
         {"output_compression", 100},
     };
+    if (high_noise) {
+        result["moe_boundary"]             = defaults.moe_boundary;
+        result["high_noise_sample_params"] = {
+            {"scheduler", defaults.high_noise_sample_params.scheduler},
+            {"sample_steps", defaults.high_noise_sample_params.sample_steps},
+            {"flow_shift", finite_number_or_null(defaults.high_noise_sample_params.flow_shift)},
+        };
+    }
+    return result;
 }
 
 static json make_img_gen_features_json() {
@@ -176,7 +183,7 @@ static json make_img_gen_features_json() {
 }
 
 /** Builds the default feature set advertised for vid_gen requests. */
-static json make_vid_gen_features_json() {
+static json make_vid_gen_features_json(bool high_noise) {
     return {
         {"init_image", true},
         {"end_image", true},
@@ -184,7 +191,7 @@ static json make_vid_gen_features_json() {
         {"ref_videos", true},
         {"ref_audios", true},
         {"ref_video_audios", true},
-        {"high_noise_sample_params", false},
+        {"high_noise_sample_params", high_noise},
         {"lora", true},
         {"vae_tiling", true},
         {"cache", true},
@@ -328,8 +335,9 @@ static json make_capabilities_json(ServerRuntime& runtime) {
         features_by_mode["img_gen"] = recipe_features(make_img_gen_features_json(), false);
     }
     if (supports_vid) {
-        defaults_by_mode["vid_gen"] = make_vid_gen_defaults_json(defaults, default_vid_output_format);
-        features_by_mode["vid_gen"] = recipe_features(make_vid_gen_features_json(), true);
+        const bool high_noise       = generation_features.at("high_noise").get<bool>();
+        defaults_by_mode["vid_gen"] = make_vid_gen_defaults_json(defaults, default_vid_output_format, high_noise);
+        features_by_mode["vid_gen"] = recipe_features(make_vid_gen_features_json(high_noise), true);
     }
 
     json top_level_defaults       = json::object();
@@ -360,12 +368,23 @@ static json make_capabilities_json(ServerRuntime& runtime) {
     result["generation_features"]        = generation_features;
     result["generation_model_selection"] = true;
     result["media_view"]                 = runtime.svr_params->media_view;
-    result["runtime"]                    = model_status(runtime);
-    result["current_mode"]               = current_mode;
-    result["supported_modes"]            = supported_modes;
-    result["defaults"]                   = top_level_defaults;
-    result["defaults_by_mode"]           = defaults_by_mode;
-    result["limits"]                     = {
+    if (runtime.svr_params->media_view && !runtime.svr_params->output_dir.empty()) {
+        const auto& output  = runtime.models->workspace_file_access.output;
+        auto paths          = json::array({output.generic_u8string()});
+        const auto relative = output.lexically_relative(fs::weakly_canonical(fs::current_path()));
+        if (!relative.empty())
+            paths.push_back(relative.generic_u8string());
+        result["media_output"] = {{"paths", std::move(paths)}};
+#ifdef _WIN32
+        result["media_output"]["case_insensitive"] = true;
+#endif
+    }
+    result["runtime"]          = model_status(runtime);
+    result["current_mode"]     = current_mode;
+    result["supported_modes"]  = supported_modes;
+    result["defaults"]         = top_level_defaults;
+    result["defaults_by_mode"] = defaults_by_mode;
+    result["limits"]           = {
         {"min_width", 64},
         {"max_width", k_max_generation_dimension},
         {"min_height", 64},
@@ -459,8 +478,49 @@ static bool parse_vid_gen_request(const json& body,
 }
 
 bool parse_native_job_request(const json& body, ServerRuntime& runtime, AsyncGenerationJob& job, std::string& error_message) {
-    return job.kind == AsyncJobKind::VidGen ? parse_vid_gen_request(body, runtime, job.vid_gen, error_message)
-                                            : parse_img_gen_request(body, runtime, job.img_gen, error_message);
+    if (job.kind != AsyncJobKind::VidGen)
+        return parse_img_gen_request(body, runtime, job.img_gen, error_message);
+    if (!parse_vid_gen_request(body, runtime, job.vid_gen, error_message))
+        return false;
+    // A selected model is only active once the job starts, so its frame count is not known yet.
+    return job.model || decode_native_job_control_video(runtime, job, error_message);
+}
+
+bool decode_native_job_control_video(ServerRuntime& runtime,
+                                     AsyncGenerationJob& job,
+                                     std::string& error_message,
+                                     const sd_ctx_opt_t* model_options,
+                                     bool wait_for_keeper) {
+    auto& params = job.vid_gen.gen_params;
+    if (job.kind != AsyncJobKind::VidGen || params.control_video.empty())
+        return true;
+    // The frame count comes from the model, so the clip is decoded with the keeper's context. Without waiting, a
+    // keeper that is generating or has no model leaves the clip to prepare_native_job(), which decodes it when the
+    // job starts.
+    bool decoded = false;
+    if (wait_for_keeper) {
+        GenerationFailure failure;
+        runtime.keeper->with_context(
+            [&](sd_ctx_t* ctx) {
+                decoded = params.decode_control_video(ctx, model_options);
+                return decoded;
+            },
+            failure,
+            &runtime.models->base_context);
+    } else {
+        bool tried = false;
+        runtime.keeper->try_with_context([&](sd_ctx_t* ctx) {
+            tried   = true;
+            decoded = params.decode_control_video(ctx, model_options);
+        });
+        if (!tried)
+            return true;
+    }
+    if (!decoded) {
+        error_message = "invalid control_video";
+        return false;
+    }
+    return true;
 }
 
 static void submit_generation_job(ServerRuntime& runtime, const httplib::Request& req, httplib::Response& res, SDMode mode) {

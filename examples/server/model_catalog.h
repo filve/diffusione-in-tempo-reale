@@ -43,6 +43,7 @@ struct ServerModels {
     std::mutex catalog_mutex;
     ServerFileAccess file_access;
     ServerFileAccess workspace_file_access;
+    std::optional<DGLModelSources> dgl_model_sources;
     SDContextParams base_context;
     SDGenerationParams base_defaults;
     std::map<std::string, json> recipes;

@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -45,6 +47,7 @@ namespace sd::backend_fit {
     };
 
     struct Device {
+        ggml_backend_dev_t device = nullptr;
         std::string name;
         std::string description;
         std::string registry;
@@ -141,6 +144,54 @@ namespace sd::backend_fit {
         return name;
     }
 
+    static bool uses_backend(ggml_backend_dev_t device, const char* name) {
+        const auto reg = ggml_backend_dev_backend_reg(device);
+        return reg != nullptr && std::strcmp(ggml_backend_reg_name(reg), name) == 0;
+    }
+
+    static ggml_backend_dev_t find_cuda_alias(ggml_backend_dev_t device, const char* description) {
+        ggml_backend_dev_t cuda = nullptr;
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            const auto other = ggml_backend_dev_get(i);
+            if (other == device)
+                continue;
+            const bool is_cuda = uses_backend(other, "CUDA");
+            if ((!is_cuda && !uses_backend(other, "Vulkan")) ||
+                std::strcmp(ggml_backend_dev_description(other), description) != 0)
+                continue;
+            if (!is_cuda || cuda != nullptr)
+                return nullptr;
+            cuda = other;
+        }
+        return cuda;
+    }
+
+    std::string physical_device_key(ggml_backend_dev_t device) {
+        if (device == nullptr)
+            return {};
+        ggml_backend_dev_props props{};
+        ggml_backend_dev_get_props(device, &props);
+        if (props.device_id != nullptr && props.device_id[0])
+            return std::string("pci:") + props.device_id;
+        // Vulkan can lack a PCI ID. Only use the model name when it is unique in both backends.
+        if (props.description != nullptr && props.description[0] && uses_backend(device, "Vulkan")) {
+            if (const auto cuda = find_cuda_alias(device, props.description))
+                return physical_device_key(cuda);
+        }
+        return std::string("dev:") + ggml_backend_dev_name(device);
+    }
+
+    // The card a listing belongs to: its PCI bus id or, for a Vulkan listing without one, that of the only CUDA
+    // device of the same model (physical_device_key). Empty when nothing tells the card apart from the others.
+    static std::string card_key(const Device& device) {
+        if (!device.device_id.empty())
+            return "pci:" + device.device_id;
+        if (device.device == nullptr)
+            return {};
+        auto key = physical_device_key(device.device);
+        return key == "dev:" + device.name ? std::string() : key;
+    }
+
     // A GPU with memory of its own, listed once: not an integrated GPU, whose memory is the system RAM, and not the
     // second listing of a card that a preferred backend already lists.
     static bool has_own_memory(const Device& device) {
@@ -153,22 +204,26 @@ namespace sd::backend_fit {
     }
 
     // A GPU is listed once per backend that supports it: an NVIDIA card is both CUDA0 and Vulkan0. Counting it twice
-    // makes a plan promise memory that exists once, so the listings that share a PCI bus id are reduced to the one
+    // makes a plan promise memory that exists once, so the listings of one card (card_key) are reduced to the one
     // of the best-ranked backend, and the others are marked as shadowed by it. They stay in the list, because the
-    // user can still name them. Devices whose backend reports no PCI bus id cannot be matched and are left alone.
+    // user can still name them. Listings that nothing ties to a card are left alone.
     static void mark_shadowed_devices(std::vector<Device>& devices) {
         auto preferred_over = [&](size_t a, size_t b) {
             const int rank_a = registry_rank(devices[a].registry);
             const int rank_b = registry_rank(devices[b].registry);
             return rank_a < rank_b || (rank_a == rank_b && a < b);
         };
+        std::vector<std::string> cards;
+        for (const auto& device : devices) {
+            cards.push_back(card_key(device));
+        }
         for (size_t di = 0; di < devices.size(); ++di) {
-            if (devices[di].device_id.empty()) {
+            if (cards[di].empty()) {
                 continue;
             }
             size_t owner = di;
             for (size_t other = 0; other < devices.size(); ++other) {
-                if (devices[other].device_id == devices[di].device_id && preferred_over(other, owner)) {
+                if (cards[other] == cards[di] && preferred_over(other, owner)) {
                     owner = other;
                 }
             }
@@ -202,6 +257,7 @@ namespace sd::backend_fit {
                 continue;
             }
             Device device;
+            device.device      = dev;
             device.name        = ggml_backend_dev_name(dev);
             device.description = ggml_backend_dev_description(dev);
             device.discrete    = type == GGML_BACKEND_DEVICE_TYPE_GPU;
@@ -360,7 +416,8 @@ namespace sd::backend_fit {
         auto uses_gpu = [&](size_t ci, size_t di) {
             const auto& runtime_devices = plan.runtimes[ci].devices;
             return std::any_of(runtime_devices.begin(), runtime_devices.end(), [&](size_t used) {
-                return used == di || (!devices[di].device_id.empty() && devices[used].device_id == devices[di].device_id);
+                const auto card = card_key(devices[di]);
+                return used == di || (!card.empty() && card_key(devices[used]) == card);
             });
         };
         auto headroom_for = [&](size_t ci, size_t di) {
@@ -1078,9 +1135,41 @@ namespace sd::backend_fit {
         return true;
     }
 
+    // One entry per card for the run plan: the listing the shadowing keeps, with the tightest budget of the card's
+    // listings, since they share its memory and any --max-vram cap. The budgets carry the shares of device health.
+    static std::vector<Device> physical_budgets(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
+        auto listed = enumerate_gpu_devices(budgets, false, available_vram);
+        std::map<std::string, int64_t> tightest;
+        for (const auto& device : listed) {
+            const auto card = card_key(device);
+            if (card.empty())
+                continue;
+            const auto added = tightest.emplace(card, device.budget_bytes);
+            if (!added.second)
+                added.first->second = std::min(added.first->second, device.budget_bytes);
+        }
+        std::vector<Device> devices;
+        for (auto& device : listed) {
+            if (!device.shadowed_by.empty())
+                continue;
+            const auto card = card_key(device);
+            if (!card.empty())
+                device.budget_bytes = tightest.at(card);
+            devices.push_back(std::move(device));
+        }
+        return devices;
+    }
+
+    std::vector<DeviceBudget> gpu_device_budgets(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
+        std::vector<DeviceBudget> result;
+        for (auto& device : physical_budgets(budgets, available_vram))
+            result.push_back({device.device, std::move(device.name), static_cast<size_t>(std::max<int64_t>(device.budget_bytes, 0))});
+        return result;
+    }
+
     std::string select_default_backend(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
         const auto fallback = sd_backend_resolve_name("");
-        const auto devices  = enumerate_gpu_devices(budgets, false, available_vram);
+        const auto devices  = physical_budgets(budgets, available_vram);
         const auto selected = select_main_device(devices);
         if (selected != SIZE_MAX) {
             return devices[selected].name;

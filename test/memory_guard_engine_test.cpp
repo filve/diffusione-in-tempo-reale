@@ -34,7 +34,7 @@ struct ScriptedManager : DeviceResidencyManager {
     bool prefetch_enabled() const override { return false; }
     void register_runtime_owner(uintptr_t) override {}
     void remove_runtime_owner(uintptr_t) override {}
-    bool fits_compute_backend_capacity(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&, bool) const override {
+    bool fits_compute_backend_capacity(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&, DeviceMemoryCheck) const override {
         return true;
     }
     bool assign_compute_backend(const std::vector<ggml_tensor*>&, ggml_backend_t) override { return true; }
@@ -53,25 +53,27 @@ struct ScriptedManager : DeviceResidencyManager {
     }
     DeviceMemoryCapacity inspect_compute_backend_capacity(const DeviceMemoryRequest&,
                                                           const std::vector<ggml_tensor*>&,
+                                                          DeviceMemoryCheck,
                                                           bool) const override {
         DeviceMemoryCapacity capacity;
         capacity.required_device_bytes  = 100;
         capacity.available_device_bytes = evicted >= fits_after ? 100 : 50;
         return capacity;
     }
-    std::vector<WeightResidencyBlock> evictable_compute_backend_blocks(ggml_backend_t backend,
-                                                                       const std::vector<ggml_tensor*>&) const override {
+    std::vector<WeightResidencyBlock> plan_reclaim(const DeviceMemoryRequest& request,
+                                                   const std::vector<ggml_tensor*>&,
+                                                   const std::vector<std::vector<ggml_tensor*>>&,
+                                                   const std::vector<ggml_tensor*>&) const override {
         std::vector<WeightResidencyBlock> result;
         for (int i = evicted; i < blocks; ++i) {
             WeightResidencyBlock block;
-            block.backend        = backend;
-            block.bytes          = 10;
-            block.last_use_epoch = static_cast<uint64_t>(i);
+            block.backend = request.compute_backend;
+            block.bytes   = 10;
             result.push_back(block);
         }
         return result;
     }
-    bool evict_compute_backend_block(const WeightResidencyBlock&) override {
+    bool evict_compute_backend_block(const WeightResidencyBlock&, PrefetchBuffer*, const std::vector<ggml_tensor*>*) override {
         ++evicted;
         return true;
     }
