@@ -357,14 +357,14 @@ Default-enabled features are `img2img`, `mask_image`, `lora`, `vae_tiling`,
 | `clip_skip` | CLIP Skip |
 | `img2img`, `mask_image` | Image initialization/strength and masks |
 | `ref_images` | Reference image inputs |
-| `ref_videos` | Reference videos as frame arrays |
+| `ref_videos` | Reference videos as frame arrays or video files |
 | `ref_audios` | Standalone reference audio; runtime requires an Audio VAE or Audio Encoder |
 | `ref_video_audios` | Soundtracks paired with reference videos; runtime requires an Audio VAE |
 | `controlnet` | Control image and ControlNet strength |
 | `control_image` | Control image without a separate ControlNet (FLUX Canny/Depth) |
 | `ip_adapter` | IP-Adapter image and strength |
 | `init_image`, `end_image` | Video start/end frames |
-| `control_frames`, `vace` | Video control frames and VACE strength |
+| `control_frames`, `vace` | Video control frames or `control_video`, and VACE strength |
 | `high_noise` | High-noise pass, MoE boundary and high-noise LoRAs |
 | `lora`, `vae_tiling` | LoRA overrides and VAE tiling |
 | `cache`, `cache_unet`, `cache_dit` | Cache panel and architecture-specific algorithms |
@@ -389,8 +389,9 @@ along with its generation mode and defaults. With no configured model, those
 features are false.
 The UI uses the selected catalog recipe's `effective_features` and component
 selection for requests that specify `model`.
-Known high-noise sampling settings and `moe_boundary` are ignored when no
-high-noise stage is loaded, and `vace_strength` is ignored by non-VACE models.
+High-noise steps and `moe_boundary` apply only when a high-noise stage is loaded.
+The shared scheduler and flow-shift aliases still apply to single-stage models.
+`vace_strength` applies only to VACE models.
 Actual control-frame inputs still require VACE.
 
 These declarations govern the Web UI and advertised capabilities, not API
@@ -1037,6 +1038,7 @@ Top-level fields:
 | `upscalers` | `array<object>` | Available highres upscalers, built-in and model-backed |
 | `preview_modes` | `array<string>` | Available preview modes, e.g. `["none", "proj", "tae", "vae"]` |
 | `media_view` | `boolean` | Whether the media view endpoint is enabled |
+| `media_output` | `object`, optional | Configured output directory spellings in `paths` for matching DGL paths in the editor. `case_insensitive` is `true` on Windows. Omitted for the default directory or when media view is disabled. |
 | `limits` | `object` | Shared queue and size limits |
 
 `model`
@@ -1161,6 +1163,8 @@ LTX and Wan preserve causal state between temporal tiles. Hunyuan Video and TAEH
 
 `vid_gen`-specific default fields:
 
+High-noise defaults are included when the configured model has a high-noise stage.
+
 | Field | Type |
 | --- | --- |
 | `video_frames` | `integer` |
@@ -1168,19 +1172,9 @@ LTX and Wan preserve causal state between temporal tiles. Hunyuan Video and TAEH
 | `moe_boundary` | `number` |
 | `vace_strength` | `number` |
 | `high_noise_sample_params` | `object` |
-| `high_noise_sample_params.scheduler` | `string` |
-| `high_noise_sample_params.sample_method` | `string` |
-| `high_noise_sample_params.sample_steps` | `integer` |
-| `high_noise_sample_params.eta` | `number \| null` |
-| `high_noise_sample_params.shifted_timestep` | `integer` |
+| `high_noise_sample_params.scheduler` | `string \| null` |
+| `high_noise_sample_params.sample_steps` | `integer \| null` |
 | `high_noise_sample_params.flow_shift` | `number \| null` |
-| `high_noise_sample_params.guidance.txt_cfg` | `number` |
-| `high_noise_sample_params.guidance.img_cfg` | `number \| null` |
-| `high_noise_sample_params.guidance.distilled_guidance` | `number` |
-| `high_noise_sample_params.guidance.slg.layers` | `array<integer>` |
-| `high_noise_sample_params.guidance.slg.layer_start` | `number` |
-| `high_noise_sample_params.guidance.slg.layer_end` | `number` |
-| `high_noise_sample_params.guidance.slg.scale` | `number` |
 
 Fields returned in `features_by_mode.img_gen`:
 
@@ -1688,7 +1682,7 @@ Sampling fields:
 | --- | --- |
 | `sample_params.scheduler` | `string` |
 | `sample_params.sample_method` | `string` |
-| `sample_params.sample_steps` | `integer` |
+| `sample_params.sample_steps` | `integer \| null` |
 | `sample_params.eta` | `number` |
 | `sample_params.shifted_timestep` | `integer` |
 | `sample_params.custom_sigmas` | `array<number>` |
@@ -1700,6 +1694,10 @@ Sampling fields:
 | `sample_params.guidance.slg.layer_start` | `number` |
 | `sample_params.guidance.slg.layer_end` | `number` |
 | `sample_params.guidance.slg.scale` | `number` |
+
+An explicit `null` for `sample_params.sample_steps` clears the inherited step
+setting. When custom sigmas are active, their count minus one sets the number of
+steps in the schedule.
 
 Other native fields:
 
@@ -1875,7 +1873,7 @@ Compared with `img_gen`, the `vid_gen` request body:
 - `vid_gen` is a single video sequence job, so `batch_count` is not part of the request schema
 - `mask_image`, `control_image`, `control_strength`, `ip_adapter_image`, `ip_adapter_strength`, and `embed_image_metadata` are not part of the request schema
 - `ref_images` is accepted for MiniMax-H3 Ref2VA conditioning; other video model families currently ignore it
-- `vid_gen` adds `end_image`, `control_frames`, `high_noise_sample_params`, `video_frames`, `fps`, `moe_boundary`, and `vace_strength`
+- `vid_gen` adds `end_image`, `control_frames`, `control_video`, `high_noise_sample_params`, `video_frames`, `fps`, `moe_boundary`, and `vace_strength`
 
 Example:
 
@@ -1903,40 +1901,17 @@ Example:
     "sample_method": "euler",
     "sample_steps": 28,
     "eta": 1.0,
-    "shifted_timestep": 0,
     "custom_sigmas": [],
     "flow_shift": 0.0,
     "guidance": {
       "txt_cfg": 7.0,
       "img_cfg": 7.0,
-      "distilled_guidance": 3.5,
-      "slg": {
-        "layers": [7, 8, 9],
-        "layer_start": 0.01,
-        "layer_end": 0.2,
-        "scale": 0.0
-      }
+      "distilled_guidance": 3.5
     }
   },
 
   "high_noise_sample_params": {
-    "scheduler": "discrete",
-    "sample_method": "euler",
-    "sample_steps": -1,
-    "eta": 1.0,
-    "shifted_timestep": 0,
-    "flow_shift": 0.0,
-    "guidance": {
-      "txt_cfg": 7.0,
-      "img_cfg": 7.0,
-      "distilled_guidance": 3.5,
-      "slg": {
-        "layers": [7, 8, 9],
-        "layer_start": 0.01,
-        "layer_end": 0.2,
-        "scale": 0.0
-      }
-    }
+    "sample_steps": -1
   },
 
   "lora": [],
@@ -2001,6 +1976,26 @@ Frame ordering rules:
 - `control_frames[]` order is the conditioning frame order
 - `control_frames[]` is preserved in request order
 
+### Video File Inputs
+
+`control_video` and each item of `ref_videos` can be a video file instead of
+frames: a raw base64 string or a data URL such as `data:video/webm;base64,...`.
+The server reads the same formats as `video::load`: AVI with RGB or MJPEG
+frames, animated WebP, and WebM whose VP8 frames are all keyframes, plus formats
+such as H.264 MP4 through the
+[FFmpeg fallback](../../docs/dgl.md#ffmpeg-fallback) when it is available.
+
+- `control_video` is sampled at `fps` (default 16) and keeps at most the
+  frame count the model generates for `video_frames` (default 6) after its
+  alignment; Wan, for example, aligns 6 to 9. It replaces `control_frames`,
+  which is then not read.
+- A `ref_videos` file is sampled at 24 fps. Its soundtrack is used when
+  `ref_video_audios` has no entry at the same index. A soundtrack the built-in
+  readers do not support, such as MP3 in an AVI, needs FFmpeg and otherwise
+  fails the request. A WAV in `ref_video_audios` at that index is used instead,
+  and the file's soundtrack is not decoded.
+- A file that cannot be decoded fails the request.
+
 If omitted or null:
 
 - single-image fields clear the corresponding image tensor
@@ -2034,6 +2029,8 @@ Image and frame fields:
 | `end_image` | `string \| null` |
 | `ref_images` | `array<string>` |
 | `control_frames` | `array<string>` |
+| `control_video` | `string \| null` |
+| `ref_videos` | `array<array<string> \| string>` |
 
 LoRA fields:
 
@@ -2051,41 +2048,29 @@ Sampling fields:
 | `sample_params.sample_method` | `string` |
 | `sample_params.sample_steps` | `integer` |
 | `sample_params.eta` | `number` |
-| `sample_params.shifted_timestep` | `integer` |
 | `sample_params.custom_sigmas` | `array<number>` |
 | `sample_params.flow_shift` | `number` |
 | `sample_params.guidance.txt_cfg` | `number` |
 | `sample_params.guidance.img_cfg` | `number` |
 | `sample_params.guidance.distilled_guidance` | `number` |
-| `sample_params.guidance.slg.layers` | `array<integer>` |
-| `sample_params.guidance.slg.layer_start` | `number` |
-| `sample_params.guidance.slg.layer_end` | `number` |
-| `sample_params.guidance.slg.scale` | `number` |
 
 High-noise sampling fields:
 
-The two video stages share the scheduler, flow shift and timestep shifting.
-`high_noise_sample_params.scheduler`, `.flow_shift` and `.shifted_timestep`
-are accepted as aliases for those shared settings in video requests. Image
-requests ignore these high-noise fields. Within one video request, a
-corresponding `sample_params` field takes precedence. Request aliases override
-inherited startup and recipe values; `null` clears the inherited shared setting.
+The two native video stages share the scheduler, flow shift, sampler, eta and
+guidance. `high_noise_sample_params.scheduler` and `.flow_shift` are accepted
+as aliases for the shared settings. A corresponding `sample_params` field takes
+precedence. Request aliases override inherited startup and recipe values, and
+`null` clears the inherited shared setting.
+
+The server accepts legacy `high_noise_sample_params.sample_method`, `.eta` and
+`.guidance` fields for compatibility. Set these shared values in `sample_params`.
+Independent stage settings and timestep shifting require an explicit DGL workflow.
 
 | Field | Type |
 | --- | --- |
 | `high_noise_sample_params.scheduler` | `string` |
-| `high_noise_sample_params.sample_method` | `string` |
 | `high_noise_sample_params.sample_steps` | `integer` |
-| `high_noise_sample_params.eta` | `number` |
-| `high_noise_sample_params.shifted_timestep` | `integer` |
 | `high_noise_sample_params.flow_shift` | `number` |
-| `high_noise_sample_params.guidance.txt_cfg` | `number` |
-| `high_noise_sample_params.guidance.img_cfg` | `number` |
-| `high_noise_sample_params.guidance.distilled_guidance` | `number` |
-| `high_noise_sample_params.guidance.slg.layers` | `array<integer>` |
-| `high_noise_sample_params.guidance.slg.layer_start` | `number` |
-| `high_noise_sample_params.guidance.slg.layer_end` | `number` |
-| `high_noise_sample_params.guidance.slg.scale` | `number` |
 
 Other native fields:
 
@@ -2120,13 +2105,15 @@ Allowed `output_format` values:
 - `webm`
 - `webp`
 - `avi`
+- `mp4` with FFmpeg
 
 Output format behavior:
 
-- `output_format` defaults to `webm`
+- `output_format` defaults to the first available video format
 - `webp` means animated WebP
 - `avi` means MJPG AVI
-- `webm` requires the server to be built with WebM support; otherwise the request returns `400`
+- `webm` uses built-in WebM support when available and otherwise requires FFmpeg
+- `mp4` uses FFmpeg and returns fragmented H.264/AAC MP4
 
 ### Result Payload
 
@@ -2147,6 +2134,7 @@ Expected MIME types:
 | `webm` | `video/webm` |
 | `webp` | `image/webp` |
 | `avi` | `video/x-msvideo` |
+| `mp4` | `video/mp4` |
 
 ### Optional Field Handling
 
@@ -2160,10 +2148,7 @@ When omitted, backend defaults apply to these fields:
 - `sample_params.flow_shift`
 - `sample_params.guidance.img_cfg`
 - `high_noise_sample_params.scheduler`
-- `high_noise_sample_params.sample_method`
-- `high_noise_sample_params.eta`
 - `high_noise_sample_params.flow_shift`
-- `high_noise_sample_params.guidance.img_cfg`
 
 `high_noise_sample_params` may also be omitted entirely.
 
@@ -2275,10 +2260,12 @@ Example cancelled job (it was still waiting in the queue; a job stopped while it
 ## Media view
 
 `GET /sdcpp/v1/view?root=assets&path=reference.png` serves an image or video
-over the configured listener. `root` selects `input`, `output`, or `assets`
-in the server's working directory. `path` is a slash-separated relative path
-within that directory. Supported formats are PNG, JPEG, GIF, WebP, WebM, MP4,
-and AVI. The endpoint supports HTTP byte ranges and sends `Cache-Control: no-store`.
+over the configured listener. `root` selects `input` or `assets` in the
+server's working directory, or `output` for the directory selected by
+`--output-dir` (`output/` in the working directory by default). `path` is a
+slash-separated relative path within the selected directory. Supported formats
+are PNG, JPEG, GIF, WebP, WebM, MP4, and AVI. The endpoint supports HTTP byte
+ranges and sends `Cache-Control: no-store`.
 
 The server returns `403` when access is denied or the server was started with
 `--no-media-view`. Unavailable paths, links, and unsupported files return
@@ -2303,8 +2290,15 @@ Failed jobs report `error.code` and `error.message`. When execution reports
 from the runtime.
 
 Scripts share the component cache and execution settings used for generation.
+With `--autodl on`, API-key-authenticated DGL jobs and loopback jobs with a
+same-origin `Origin` header can download missing declared models. The job reports
+`progress.stage = "downloading"` with aggregate download progress, including
+bytes reused from checkpoints, and a total once the sizes of all pending files
+are known. Its detail shows the file name for a single download or the number
+of verified files for multiple downloads.
 Model reads are restricted to the configured model directories. Script writes
-are restricted to output/ in the server's working directory.
+are restricted to `--output-dir`, which defaults to `output/` in the server's
+working directory.
 
 Cancellation returns the current job status with HTTP 200. A queued job
 becomes `cancelled` immediately. A running job sets the `cancel_requested`
@@ -2317,7 +2311,9 @@ finish first. A terminal job returns its current status.
 The existing job result has `type`, `outputs` and `media`. `outputs` retains
 the flat tensor descriptions. `media` recognizes a root `{data, mime_type}`
 dict or such dicts in the root's named fields. `data` must be DGL `bytes`, and
-the supported MIME types are `image/png`, `video/webm` and `video/x-msvideo`.
+the supported MIME types are `image/png`, `image/jpeg`, `image/webp`,
+`video/webm`, `video/x-msvideo`, `video/mp4`, `audio/wav`, `audio/flac`,
+`audio/mpeg` and `audio/mp4`.
 Bare bytes, U8 tensors and more deeply nested dicts are not inferred as media.
 The name of a root media dict is `result`.
 
@@ -2341,8 +2337,8 @@ remaining budget has no `b64_json`; it instead contains
 `error: {code: "inline_too_large", message: "..."}`. Other media and tensor
 outputs remain available, and any file already written by `media::save`
 remains intact. Encoder failures fail the script through the ordinary DGL
-execution error path. WebM encoding rejects nonempty audio instead of silently
-removing it. Use AVI encoding for a PCM16 soundtrack.
+execution error path. AVI supports PCM16 audio. FFmpeg supports H.264/AAC
+MP4 and VP9/Opus WebM. See [DGL media input and output](../../docs/dgl.md#media-input-and-output).
 
 ## Actual generation parameters
 

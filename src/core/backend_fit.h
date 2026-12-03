@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "core/ggml_graph_cut.h"
 #include "model_loader.h"
@@ -22,6 +23,19 @@ namespace sd::backend_fit {
     using AvailableVRAM = std::function<size_t(ggml_backend_dev_t, size_t, size_t)>;
 
     std::string select_default_backend(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram = {});
+
+    struct DeviceBudget {
+        ggml_backend_dev_t device = nullptr;
+        std::string name;
+        size_t bytes = 0;
+    };
+
+    // Identifies the physical GPU; backends exposing the same card share it.
+    std::string physical_device_key(ggml_backend_dev_t device);
+
+    // Weight and compute budget of each physical GPU after --max-vram and reclaimable weights.
+    // A card exposed by several backends is listed once, preferring CUDA when available.
+    std::vector<DeviceBudget> gpu_device_budgets(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram = {});
 
     enum class MultiGpuMode {
         AUTO,

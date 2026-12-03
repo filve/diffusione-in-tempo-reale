@@ -334,7 +334,6 @@ Che cosa è automatico e che cosa no:
 | Windows impedisce l'avvio dell'eseguibile (EACCES/EPERM) | policy di sicurezza, es. Smart App Control, o binario bloccato | controllare Sicurezza di Windows e i registri CodeIntegrity; usare binari attendibili; **non** disattivare le protezioni |
 | Generazione lentissima (minuti per passo) | esecuzione sulla CPU, risoluzione alta, o modello troppo grande per la memoria | verificare i device; ridurre risoluzione/passi; modello quantizzato; build GPU |
 | Avviso "memory guard: pressure" nei log | la memoria del device (su CPU: la RAM di sistema) ha superato la soglia `--memory-guard` | è un avviso con riduzione automatica della residenza: evitare nuove richieste finché non segnala il recupero |
-| `auto-fit: CPU only; ...` nei log | senza GPU il motore ha confrontato la RAM disponibile con le dimensioni dei componenti | `the weights fit in RAM`: nessuna azione. `some weights do not fit in RAM; enabling the memory guard at 90%`: i componenti che non ci stanno restano su disco e il grafo gira a segmenti; è più lento ma serve proprio a non esaurire la RAM |
 
 Codici con cui Windows chiude un programma che non riesce ad avviarsi.
 PowerShell li mostra con il segno, molte applicazioni senza: è lo stesso
@@ -894,7 +893,7 @@ memoria libera bastano per decidere come avviare:
 
 | Macchina | Avvio | Cosa succede |
 |---|---|---|
-| Nessuna GPU | `sd-server -m modello --profile auto` | `--profile auto` confronta modello e RAM disponibile; `--auto-fit` tiene i pesi in RAM e, se non ci stanno, li legge dal disco (con la memory guard). È lento: per dare un ordine di grandezza, 256×256 e 2 passi con un SD 1.5 su 2 core hanno richiesto 30-40 s. Meglio `draft` e immagini piccole. |
+| Nessuna GPU | `sd-server -m modello --profile auto` | `--profile auto` confronta modello e RAM disponibile; i pesi restano in RAM finché c'è posto, e quelli che non ci stanno si rileggono dal file del modello (con la memory guard dei profili più leggeri). È lento: per dare un ordine di grandezza, 256×256 e 2 passi con un SD 1.5 su 2 core hanno richiesto 30-40 s. Meglio `draft` e immagini piccole. |
 | Una GPU | `sd-server -m modello --profile auto` | Il calcolo va sulla GPU; i pesi che non ci stanno restano in RAM o su disco. |
 | Più GPU, il modello sta in una | un `sd-server` per GPU (sotto) | Più immagini nello stesso tempo. Ogni server tiene la sua copia del modello. |
 | Più GPU, il modello non sta in una | `sd-server -m modello --profile auto` (`--multi-gpu auto` è il default) | Il motore divide i blocchi del modello fra le GPU dello stesso backend, oppure sposta l'encoder di testo o il VAE su un'altra GPU (vedi [backend.md](./backend.md#several-gpus---multi-gpu-autoonoff)). Una singola immagine non diventa più veloce. |
@@ -1982,6 +1981,82 @@ sincronizzazioni future.
     catalogo dei built-in DGL è aggiornato. **Non provato**: una GPU reale,
     uno script che esaurisce la memoria, Windows (`routes_media.cpp` ha un
     ramo proprio per Windows), un proxy inverso davanti al server.
+
+    La sincronizzazione successiva, fino a `9d2e331`, porta 49 commit di
+    upstream (dal 26 novembre al 3 dicembre 2026). Quello che tocca il fork:
+    - residenza dei pesi (#2470): i pesi si caricano sul device dove gira il
+      modulo e, quando la memoria finisce mentre il programma gira, scendono
+      in RAM e poi su disco; prima il piano di esecuzione decideva all'inizio
+      dove tenerli, e ora sposta solo moduli interi su un'altra GPU. Le
+      regole del fork passano nel sistema nuovo: il memory guard in
+      `ExecutionEngine::ensure_capacity()`, sopra il piano di recupero di
+      upstream (`plan_reclaim()`), e nella scelta di dividere un grafo in
+      segmenti (`GraphExecution::fits()`), dove sulla CPU decide da solo come
+      prima; i budget delle GPU del piano arrivano da `gpu_device_budgets()`,
+      costruito sull'elenco dei device del fork, quindi con le quote della
+      salute dei device e senza le voci in ombra; la quota della RAM vale
+      anche per i pesi che si caricano mentre il programma gira
+      (`fits_host_capacity()`); un modulo che deve leggere i pesi dal disco
+      (`--params-backend disk`, i profili `lite-disk` e successivi) è
+      rifiutato con `out_of_memory` quando il disco è escluso, ora in
+      `ModelManager`, dove i pesi prendono la residenza su disco. Non coperti:
+      i pesi che il sistema nuovo rilascia sul file del modello quando la
+      memoria finisce si rileggono da lì anche con il disco escluso;
+    - schede viste da due backend: una scheda si riconosce anche da una voce
+      Vulkan senza id PCI, quando un solo device CUDA ha lo stesso nome
+      (`physical_device_key()`, #2478); il pianificatore di `--multi-gpu` usa
+      la stessa regola per le voci in ombra. Il suo piano stampato indica
+      ancora dove andrebbero i pesi, ma ora è solo una stima: li sposta il
+      motore mentre il programma gira;
+    - `--weight-staging-ttl` e `sd_dgl_ctx_release_staging()` non ci sono più,
+      come in upstream: il server rifiuta l'opzione (Aletheia non la usa) e
+      il rilascio dei pesi inattivi scarica solo i modelli;
+    - script DGL nel server: scaricano da soli i modelli dichiarati con
+      `# model-source:` solo con `--autodl on` (spento di default), e solo
+      per le richieste con la chiave API o dalla stessa macchina con la
+      stessa origine (#2490); il download avviene prima che lo script prenda
+      il contesto del custode, e lo stop del job lo interrompe. Uno script
+      legge ora anche i file dati all'avvio (`-m`, `--lora-model-dir`,
+      `--hires-upscalers-dir`, #2466), e il server scrive dove dice
+      `--output-dir` (#2442, #2444);
+    - video di controllo nei job `vid_gen` (#2447): il numero di fotogrammi
+      dipende dal modello, quindi il file si decodifica con il contesto del
+      custode, alla consegna del job se il custode è libero (un file
+      illeggibile dà `400`, come in upstream), altrimenti quando il job parte
+      (il job finisce `failed`);
+    - API C di upstream che cambiano: `sd_dgl_input_t` al posto di
+      `sd_dgl_tensor_input_t`, `sd_read_metadata()` e
+      `sd_get_metadata_chunk()` tolte, nuove `sd_video_decode()`,
+      `sd_device_memory()` e `sd_ctx_get_video_frame_count()`; chi usa il
+      server via HTTP, come Aletheia, non è toccato;
+    - libreria: layer lineari in INT8 per i pesi Q8_0, Q4, Q5 e K-quant
+      (#2445, #2452, #2454), crash del decoder VAE a 2048×2048 e oltre su
+      CUDA corretto (#2492), la conversione lascia non quantizzati i pesi di
+      una riga sola (#2500), Kandinsky ImageSR 2.0 e Nucleus-Image;
+      `examples/common/media_metadata.*` non c'è più (#2480), e le righe di
+      compilazione nelle intestazioni dei test lo tolgono.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza avvisi nei file del fork; i dodici programmi di `test/`
+    passano (809 controlli, con `test/run_unit_tests.sh`, lo stesso script
+    della CI del fork), e `memory_guard_engine_test` ne fa fallire
+    tre su cinque se dal ciclo di `ensure_capacity()` si toglie il memory
+    guard; con il modello sintetico passano `test/server_cancel_e2e.py` (46
+    controlli), `test/server_guardian_e2e.py` (70) e
+    `test/agenti_guardiano_test.py` con un vero server (91), poi
+    `test/termico_test.py` (161) e `test/security_smoke.sh` (19); il
+    catalogo dei built-in DGL è aggiornato. Prove a mano, non nel repository:
+    l'accesso (31 controlli) e il server (22, con il rilascio dei pesi
+    inattivi) passano; con `--params-backend disk` e il disco escluso un job
+    finisce `out_of_memory` e il log dice perché, e torna a funzionare quando
+    il segnale si ritira (6 controlli); sulla CPU, con 3,3 GiB di RAM tenuti
+    da un altro processo e `--memory-guard 60`, la UNet gira in 22 segmenti
+    come prima della sincronizzazione, e l'immagine è identica pixel per
+    pixel a quella senza memory guard e a quella della build precedente; il
+    server rifiuta `--weight-staging-ttl`. **Non provato**: una GPU reale (il
+    sistema nuovo dei pesi, il memory guard su GPU, il piano che sposta
+    moduli fra GPU, `--multi-gpu`), Windows, i download automatici, un video
+    di controllo con un modello video.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
@@ -2121,6 +2196,10 @@ sincronizzazioni future.
     di `fork-pull` di prima, che non aveva la salute dei device), con `2`
     quando manca la build; `actionlint` non trova errori nel workflow. La
     prima esecuzione sui runner di GitHub arriva con il push.
+
+    Dalla sincronizzazione fino a `9d2e331` (voce 25) `run_unit_tests.sh` non
+    compila più `examples/common/media_metadata.cpp`, che upstream ha tolto;
+    i dodici programmi passano anche così.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione

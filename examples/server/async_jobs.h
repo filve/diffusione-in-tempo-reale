@@ -55,6 +55,7 @@ struct AsyncGenerationJob {
     ImgGenJobRequest img_gen;
     VidGenJobRequest vid_gen;
     std::string dgl_source;
+    bool dgl_allow_download = false;
     json dgl_result_info;
     std::vector<std::string> result_images_b64;
     json result_generation_info;
@@ -94,7 +95,6 @@ struct AsyncJobManager {
     int64_t failed_ttl_seconds    = 600;
 
     size_t synchronous_jobs = 0;
-    std::chrono::steady_clock::time_point staging_deadline   = std::chrono::steady_clock::time_point::max();
     std::chrono::steady_clock::time_point residency_deadline = std::chrono::steady_clock::time_point::max();
 
     void record_context_job_completion(const SDSvrParams& params);
@@ -116,6 +116,11 @@ bool cancel_generating_job(ServerRuntime& runtime,
 void stop_work_for_guardian(ServerRuntime& runtime, const std::string& reason);
 json make_async_job_json(const AsyncJobManager& manager, const AsyncGenerationJob& job);
 bool parse_native_job_request(const json& body, ServerRuntime& runtime, AsyncGenerationJob& job, std::string& error_message);
+bool decode_native_job_control_video(ServerRuntime& runtime,
+                                     AsyncGenerationJob& job,
+                                     std::string& error_message,
+                                     const sd_ctx_opt_t* model_options = nullptr,
+                                     bool wait_for_keeper              = false);
 bool execute_img_gen_job(ServerRuntime& runtime,
                          AsyncGenerationJob& job,
                          std::vector<std::string>& output_images,

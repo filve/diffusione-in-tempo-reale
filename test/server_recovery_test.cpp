@@ -6,8 +6,7 @@
 //   cc -c thirdparty/zip.c -o zip.o
 //   c++ -std=c++17 -Iexamples -Iexamples/server -Iinclude -Ithirdparty -Isrc test/server_recovery_test.cpp
 //       examples/server/recovery.cpp examples/common/common.cpp examples/common/log.cpp
-//       examples/common/media_io.cpp examples/common/media_metadata.cpp examples/common/generation_metadata.cpp
-//       examples/common/profile.cpp zip.o
+//       examples/common/media_io.cpp examples/common/profile.cpp zip.o
 //       -Lbuild/bin -lstable-diffusion -Wl,-rpath,build/bin -pthread -o server_recovery_test
 // Run: ./server_recovery_test ; exit code 0 = all checks passed.
 #include <atomic>

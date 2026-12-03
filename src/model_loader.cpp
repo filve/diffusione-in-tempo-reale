@@ -448,6 +448,9 @@ SDVersion ModelLoader::get_sd_version() const {
         if ((tensor_storage_map.count(prefix + "positive_conditioning") || tensor_storage_map.count(prefix + "prompt_embeds")) &&
             (tensor_storage_map.count(prefix + "lq_proj_in.conv1.weight") || tensor_storage_map.count(prefix + "lq_proj.conv1.weight")))
             return VERSION_RELAY_VSR;
+        if (tensor_storage_map.count(prefix + "time_embed_table") &&
+            tensor_storage_map.count(prefix + "visual_transformer_blocks.0.visual_modulation_table"))
+            return VERSION_KANDINSKY_IMAGESR;
         if (prefix != "wan." && tensor_storage_map.count(prefix + "vid_in.proj.weight") &&
             tensor_storage_map.count(prefix + "blocks.0.attn.rope.rope.freqs") &&
             tensor_storage_map.count(prefix + "positive_conditioning"))
@@ -469,14 +472,22 @@ SDVersion ModelLoader::get_sd_version() const {
         return VERSION_FIBO2;
     }
 
-    if (tensor_storage_map.find("model.diffusion_model.emb_in.image.weight") != tensor_storage_map.end() &&
-        tensor_storage_map.find("model.diffusion_model.txt_mode_blocks.0.q_proj.weight") != tensor_storage_map.end()) {
+    if (tensor_storage_map.count("model.diffusion_model.emb_in.image.weight") &&
+        (tensor_storage_map.count("model.diffusion_model.txt_mode_blocks.0.q_proj.weight") ||
+         tensor_storage_map.count("model.diffusion_model.single_blocks.0.qkv.weight") ||
+         tensor_storage_map.count("model.diffusion_model.single_transformer_blocks.0.qkv.weight"))) {
         return VERSION_FLUX3;
     }
 
     if (tensor_storage_map.count("model.diffusion_model.video_embedder.weight") &&
         tensor_storage_map.count("model.diffusion_model.shared_block_modulation.weight")) {
         return VERSION_MOSS_IMAGE;
+    }
+
+    if (tensor_storage_map.count("model.diffusion_model.transformer_blocks.3.img_mlp.experts.gate_up_proj") &&
+        tensor_storage_map.count("model.diffusion_model.img_in.weight") &&
+        tensor_storage_map.count("model.diffusion_model.time_text_embed.timestep_embedder.linear_1.weight")) {
+        return VERSION_NUCLEUS_IMAGE;
     }
 
     bool has_multiple_encoders = false;
@@ -572,6 +583,11 @@ SDVersion ModelLoader::get_sd_version() const {
             }
             if (tensor_storage_map.find("model.diffusion_model.local_decoder.out_conv.weight") != tensor_storage_map.end()) {
                 return VERSION_Z_IMAGE_L2P;
+            }
+            if (tensor_storage_map.find("model.diffusion_model.x_pad_token") == tensor_storage_map.end()) {
+                // The pad tokens are part of the Z-Image architecture and always present in its
+                // checkpoints; Ming-Image shares the Lumina2 shape without them.
+                return VERSION_MING_IMAGE;
             }
             return VERSION_Z_IMAGE;
         }
@@ -1726,6 +1742,10 @@ bool ModelLoader::tensor_should_be_converted(const TensorStorage& tensor_storage
     if (type != GGML_TYPE_COUNT) {
         if (ggml_is_quantized(type) && tensor_storage.ne[0] % ggml_blck_size(type) != 0) {
             // Pass, do not convert
+        } else if (ggml_is_quantized(type) && tensor_storage.nelements() == tensor_storage.ne[0]) {
+            // Pass, do not convert. Single-row weights such as norm scales save almost no space when
+            // quantized, and each value scales a whole channel, so rounding errors do not average out.
+            // Checked by element count because GGUF loading drops trailing singleton dimensions.
         } else if (ends_with(name, ".bias")) {
             // Pass, do not convert
         } else if (ends_with(name, ".scale")) {

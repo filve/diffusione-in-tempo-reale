@@ -4,7 +4,7 @@
 //   cc -c thirdparty/zip.c -o zip.o
 //   c++ -std=c++17 -Iexamples -Iinclude -Ithirdparty -Isrc test/device_health_option_test.cpp \
 //       examples/common/common.cpp examples/common/log.cpp examples/common/media_io.cpp \
-//       examples/common/media_metadata.cpp examples/common/profile.cpp zip.o build/libstable-diffusion.a \
+//       examples/common/profile.cpp zip.o build/libstable-diffusion.a \
 //       build/ggml/src/libggml.a build/ggml/src/libggml-cpu.a build/ggml/src/libggml-base.a \
 //       -ldl -lm -fopenmp -pthread -o device_health_option_test
 // Run: ./device_health_option_test ; exit code 0 = all checks passed.

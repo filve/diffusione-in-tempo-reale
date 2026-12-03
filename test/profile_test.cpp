@@ -3,8 +3,7 @@
 // Build (from the repository root, after building the library into build/):
 //   cc -c thirdparty/zip.c -o zip.o
 //   c++ -std=c++17 -Iexamples -Iinclude -Ithirdparty -Isrc test/profile_test.cpp examples/common/common.cpp \
-//       examples/common/log.cpp examples/common/media_io.cpp examples/common/media_metadata.cpp \
-//       examples/common/generation_metadata.cpp examples/common/profile.cpp zip.o \
+//       examples/common/log.cpp examples/common/media_io.cpp examples/common/profile.cpp zip.o \
 //       -Lbuild/bin -lstable-diffusion -Wl,-rpath,build/bin -pthread -o profile_test
 // Run: ./profile_test ; exit code 0 = all checks passed.
 #include <cstdio>
