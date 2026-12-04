@@ -7,6 +7,14 @@ namespace sd::cuda_driver {
     // False when the driver is not installed or does not know the device.
     bool compute_capability(const char* pci_bus_id, int& major, int& minor);
 
+    // The CUDA context current on the calling thread (a CUcontext), read through the NVIDIA driver.
+    // False, leaving the argument unchanged, when the driver is not installed or cannot tell.
+    bool current_context(void*& context);
+
+    // Makes this CUDA context, or none when it is null, current on the calling thread.
+    // False when the driver is not installed or refuses.
+    bool set_current_context(void* context);
+
 }  // namespace sd::cuda_driver
 
 #endif  // __SD_CORE_CUDA_DRIVER_H__

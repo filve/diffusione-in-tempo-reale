@@ -27,6 +27,8 @@ namespace sd::cuda_driver {
             CUresult(CUDAAPI* init)(unsigned int)                                   = nullptr;
             CUresult(CUDAAPI* device_by_pci_bus_id)(CUdevice*, const char*)         = nullptr;
             CUresult(CUDAAPI* device_attribute)(int*, CUdevice_attribute, CUdevice) = nullptr;
+            CUresult(CUDAAPI* current_context)(CUcontext*)                          = nullptr;
+            CUresult(CUDAAPI* set_current_context)(CUcontext)                       = nullptr;
         };
 
 #ifdef _WIN32
@@ -60,6 +62,8 @@ namespace sd::cuda_driver {
                     found.init                 = find_function<decltype(found.init)>(handle, "cuInit");
                     found.device_by_pci_bus_id = find_function<decltype(found.device_by_pci_bus_id)>(handle, "cuDeviceGetByPCIBusId");
                     found.device_attribute     = find_function<decltype(found.device_attribute)>(handle, "cuDeviceGetAttribute");
+                    found.current_context      = find_function<decltype(found.current_context)>(handle, "cuCtxGetCurrent");
+                    found.set_current_context  = find_function<decltype(found.set_current_context)>(handle, "cuCtxSetCurrent");
                 }
                 return found;
             }();
@@ -80,9 +84,32 @@ namespace sd::cuda_driver {
                cuda.device_attribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device) == CUDA_SUCCESS;
     }
 
+    bool current_context(void*& context) {
+        const Driver& cuda = driver();
+        CUcontext current  = nullptr;
+        if (cuda.current_context == nullptr || cuda.current_context(&current) != CUDA_SUCCESS) {
+            return false;
+        }
+        context = current;
+        return true;
+    }
+
+    bool set_current_context(void* context) {
+        const Driver& cuda = driver();
+        return cuda.set_current_context != nullptr && cuda.set_current_context(static_cast<CUcontext>(context)) == CUDA_SUCCESS;
+    }
+
 #else
 
     bool compute_capability(const char*, int&, int&) {
+        return false;
+    }
+
+    bool current_context(void*&) {
+        return false;
+    }
+
+    bool set_current_context(void*) {
         return false;
     }
 
