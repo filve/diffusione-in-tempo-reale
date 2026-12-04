@@ -45,7 +45,7 @@ namespace sd {
     LayerSplitFill layer_split_fill();
     // AUTO resolved for the devices of one split, given in split order; any other choice is returned as it is.
     LayerSplitFill resolve_layer_split_fill(LayerSplitFill fill, const std::vector<enum ggml_backend_dev_type>& device_types);
-    // How far each device is filled before the split moves on to the next one; the capacity stays the hard limit.
+    // How far each device is filled before the split moves on to the next one.
     std::vector<int64_t> layer_split_fill_limits(LayerSplitFill fill,
                                                  const std::vector<int64_t>& segment_bytes,
                                                  const std::vector<int64_t>& capacities);

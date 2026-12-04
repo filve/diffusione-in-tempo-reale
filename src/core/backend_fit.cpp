@@ -294,13 +294,18 @@ namespace sd::backend_fit {
         return out;
     }
 
-    int64_t available_ram_bytes() {
+    int64_t HostMemory::available_bytes() const {
+        if (physical_bytes < 0)
+            return commit_bytes;
+        return commit_bytes < 0 ? physical_bytes : std::min(physical_bytes, commit_bytes);
+    }
+
+    HostMemory available_host_memory() {
 #if defined(_WIN32)
         MEMORYSTATUSEX status{};
         status.dwLength = sizeof(status);
         if (GlobalMemoryStatusEx(&status)) {
-            // Commit exhaustion can reject allocations while physical RAM is still available.
-            return (int64_t)std::min(status.ullAvailPhys, status.ullAvailPageFile);
+            return {static_cast<int64_t>(status.ullAvailPhys), static_cast<int64_t>(status.ullAvailPageFile)};
         }
 #elif defined(__linux__)
         std::ifstream meminfo("/proc/meminfo");
@@ -308,7 +313,7 @@ namespace sd::backend_fit {
         int64_t kib = 0;
         while (meminfo >> key >> kib >> unit) {
             if (key == "MemAvailable:" && unit == "kB" && kib >= 0) {
-                return kib * 1024;
+                return {kib * 1024};
             }
         }
 #elif defined(__APPLE__)
@@ -320,20 +325,10 @@ namespace sd::backend_fit {
                                        host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count) == KERN_SUCCESS;
         mach_port_deallocate(mach_task_self(), host);
         if (ok) {
-            return ((int64_t)stats.free_count + stats.inactive_count) * page_size;
+            return {static_cast<int64_t>((stats.free_count + uint64_t{stats.inactive_count}) * page_size)};
         }
 #endif
-        return -1;
-    }
-
-    int64_t available_commit_bytes() {
-#ifdef _WIN32
-        MEMORYSTATUSEX status{};
-        status.dwLength = sizeof(status);
-        if (GlobalMemoryStatusEx(&status))
-            return static_cast<int64_t>(status.ullAvailPageFile);
-#endif
-        return -1;
+        return {};
     }
 
     // The device with the largest budget, preferring a graphics card. An integrated GPU reports the shared system
@@ -1023,7 +1018,7 @@ namespace sd::backend_fit {
             LOG_ERROR("%s", error.c_str());
             return false;
         }
-        const int64_t free_ram = available_ram_bytes();
+        const int64_t free_ram = available_host_memory().available_bytes();
         // Without a GPU everything runs on the CPU and the compute buffers come out of RAM too.
         const bool cpu_only = devices.empty() && std::all_of(runtimes.begin(), runtimes.end(), [](const Runtime& runtime) {
                                   return runtime.devices.empty();

@@ -22,12 +22,14 @@ static void check(bool condition, const char* what) {
 }
 
 // Every eviction frees one block. The capacity fits once fits_after blocks are gone and the guard is satisfied
-// once guard_after blocks are gone (never when guard_after is negative).
+// once guard_after blocks are gone (never when guard_after is negative). Until the capacity fits, the request
+// misses the device estimate, and the budget too when over_budget is set.
 struct ScriptedManager : DeviceResidencyManager {
     int blocks            = 4;
     int evicted           = 0;
     int fits_after        = 0;
     int guard_after       = 0;
+    bool over_budget      = false;
     int unreachable_calls = 0;
 
     bool segmented_compute_enabled() const override { return true; }
@@ -58,6 +60,10 @@ struct ScriptedManager : DeviceResidencyManager {
         DeviceMemoryCapacity capacity;
         capacity.required_device_bytes  = 100;
         capacity.available_device_bytes = evicted >= fits_after ? 100 : 50;
+        if (over_budget) {
+            capacity.required_budget_bytes  = 100;
+            capacity.available_budget_bytes = evicted >= fits_after ? 100 : 50;
+        }
         return capacity;
     }
     std::vector<WeightResidencyBlock> plan_reclaim(const DeviceMemoryRequest& request,
@@ -133,10 +139,18 @@ int main() {
     }
     {
         ScriptedManager manager;
+        manager.fits_after  = 99;
+        manager.over_budget = true;
+        const bool ok       = run(manager, backend);
+        check(!ok && manager.unreachable_calls == 0,
+              "a request over the budget fails as before, without a guard warning");
+    }
+    {
+        ScriptedManager manager;
         manager.fits_after = 99;
         const bool ok      = run(manager, backend);
-        check(!ok && manager.unreachable_calls == 0,
-              "a request that cannot fit fails as before, without a guard warning");
+        check(ok && manager.evicted == manager.blocks && manager.unreachable_calls == 0,
+              "a request short only of the device estimate goes on to the allocation, without a guard warning");
     }
     ggml_backend_free(backend);
     std::printf("\n%s (%d failures)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures);
