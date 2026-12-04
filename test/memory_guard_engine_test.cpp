@@ -38,7 +38,7 @@ struct ScriptedManager : DeviceResidencyManager {
         return true;
     }
     bool assign_compute_backend(const std::vector<ggml_tensor*>&, ggml_backend_t) override { return true; }
-    bool prepare_params(const std::vector<ggml_tensor*>&) override { return true; }
+    bool prepare_params(const std::vector<ggml_tensor*>&, uintptr_t) override { return true; }
     void release_compute_backend_params(const std::vector<ggml_tensor*>&) override {}
     void evict_compute_backend_params(const std::vector<ggml_tensor*>&) override {}
     WeightResidencyInfo inspect_compute_backend_params(const std::vector<ggml_tensor*>&) const override { return {}; }
@@ -83,10 +83,10 @@ struct ScriptedManager : DeviceResidencyManager {
     void memory_guard_unreachable(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&) override {
         ++unreachable_calls;
     }
-    WeightPrefetchResult prefetch_params(uintptr_t, const std::vector<ggml_tensor*>&) override {
+    WeightPrefetchResult prepare_prefetch_params(uintptr_t, const WeightResidencyInfo&, PrefetchBuffer*) override {
         return WeightPrefetchResult::Unsupported;
     }
-    bool activate_prefetched_params(uintptr_t, const std::vector<ggml_tensor*>&) override { return true; }
+    void activate_prefetched_params(uintptr_t) override {}
     void clear_prefetched_params(uintptr_t) override {}
 };
 

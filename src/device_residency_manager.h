@@ -21,14 +21,15 @@ namespace sd::weights {
 enum class WeightPrefetchResult {
     Scheduled,
     ScheduledAfterCompute,
-    AlreadyResident,
     Unsupported,
-    Failed,
 };
 
 struct WeightResidencyInfo {
-    bool async_prefetch_supported                          = false;
-    size_t missing_bytes                                   = 0;
+    std::vector<ggml_tensor*> upload_params;
+    std::vector<ggml_tensor*> file_params;
+    std::vector<ggml_tensor*> file_upload_params;
+    size_t upload_bytes                                    = 0;
+    bool async_file_upload                                 = false;
     ggml_backend_buffer_type_t single_prefetch_buffer_type = nullptr;
 };
 
@@ -188,8 +189,8 @@ public:
     virtual bool assign_compute_backend(const std::vector<ggml_tensor*>& tensors,
                                         ggml_backend_t compute_backend)       = 0;
     virtual ggml_tensor* resolve_param_tensor(ggml_tensor* tensor) const { return nullptr; }
-    virtual bool prepare_params(const std::vector<ggml_tensor*>& tensors)                 = 0;
-    virtual void release_compute_backend_params(const std::vector<ggml_tensor*>& tensors) = 0;
+    virtual bool prepare_params(const std::vector<ggml_tensor*>& tensors, uintptr_t prefetch_owner = 0) = 0;
+    virtual void release_compute_backend_params(const std::vector<ggml_tensor*>& tensors)               = 0;
     // Drops compute copies of weights whose params location is not the compute device.
     virtual void evict_compute_backend_params(const std::vector<ggml_tensor*>& tensors) = 0;
     virtual WeightResidencyInfo inspect_compute_backend_params(
@@ -228,19 +229,13 @@ public:
                                       const std::vector<ggml_tensor*>& required_params) {}
     virtual void memory_guard_unreachable(const DeviceMemoryRequest& request,
                                           const std::vector<ggml_tensor*>& required_params) {}
-    virtual WeightPrefetchResult prefetch_params(
-        uintptr_t owner_id,
-        const std::vector<ggml_tensor*>& tensors) = 0;
     virtual WeightPrefetchResult prepare_prefetch_params(
         uintptr_t owner_id,
-        const std::vector<ggml_tensor*>& tensors,
-        PrefetchBuffer* prefetch_buffer = nullptr) {
-        return prefetch_params(owner_id, tensors);
-    }
+        const WeightResidencyInfo& info,
+        PrefetchBuffer* prefetch_buffer) = 0;
     virtual void submit_prefetched_params(uintptr_t owner_id) {}
-    virtual bool activate_prefetched_params(uintptr_t owner_id,
-                                            const std::vector<ggml_tensor*>& tensors) = 0;
-    virtual void clear_prefetched_params(uintptr_t owner_id)                          = 0;
+    virtual void activate_prefetched_params(uintptr_t owner_id) = 0;
+    virtual void clear_prefetched_params(uintptr_t owner_id)    = 0;
 };
 
 // Transitional alias for model constructors that have not yet adopted the
