@@ -503,8 +503,8 @@ bool sd_device_memory(const char* device, size_t* free_bytes, size_t* total_byte
 #ifdef SD_USE_CUDA
     // ggml's device discovery and memory query can leave another GPU selected
     // on the calling thread.
-    CUcontext previous = nullptr;
-    if (cuCtxGetCurrent(&previous) != CUDA_SUCCESS) {
+    void* previous = nullptr;
+    if (!sd::cuda_driver::current_context(previous)) {
         previous = nullptr;
     }
 #endif
@@ -518,9 +518,9 @@ bool sd_device_memory(const char* device, size_t* free_bytes, size_t* total_byte
         ggml_backend_dev_memory(dev, free_bytes, total_bytes);
     }
 #ifdef SD_USE_CUDA
-    CUcontext current = nullptr;
-    if (cuCtxGetCurrent(&current) == CUDA_SUCCESS && current != previous) {
-        cuCtxSetCurrent(previous);
+    void* current = nullptr;
+    if (sd::cuda_driver::current_context(current) && current != previous) {
+        sd::cuda_driver::set_current_context(previous);
     }
 #endif
     return dev != nullptr;
