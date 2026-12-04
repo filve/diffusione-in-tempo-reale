@@ -2067,6 +2067,68 @@ sincronizzazioni future.
     il codice CUDA, quindi alla prossima conviene cercare chiamate dirette al
     driver (`cu` seguito da una maiuscola) fuori da `cuda_driver.cpp`, e
     aspettare il job CUDA della CI prima di unire la PR.
+
+    La sincronizzazione successiva, fino a `5fdf590`, porta cinque commit di
+    upstream (3 e 4 dicembre 2026). Quello che tocca il fork:
+    - lettura in anticipo dei pesi su disco (#2505): nell'esecuzione a
+      segmenti, mentre un segmento calcola, il motore legge dal file del
+      modello una parte dei pesi del segmento successivo (fino a 256 MiB,
+      nella RAM che il budget dei pesi lascia libera); con memoria host
+      bloccata e spazio sulla GPU li carica subito sul device. Nel fork
+      questa lettura passa dagli stessi controlli della RAM
+      (`fits_host_capacity()`, quindi con la quota della salute dei device)
+      e resta spenta quando il memory guard sospende il prefetch
+      (`prefetch_enabled()`). `ModelLoader::load_tensors()` non entra più nel
+      ciclo di attesa quando non stampa l'avanzamento (upstream); quando lo
+      stampa controlla la fine ogni millisecondo, come prima (fork).
+      L'interfaccia `DeviceResidencyManager` cambia: `prefetch_params()` non
+      c'è più e `prepare_prefetch_params()` riceve le informazioni di
+      residenza; il gestore finto di `test/memory_guard_engine_test.cpp` la
+      segue;
+    - input con nome per gli script DGL del server (#2508):
+      `POST /sdcpp/v1/dgl/jobs` accetta `inputs`, stringhe o byte in Base64,
+      uno per ogni parametro di `fn main(...)`, e controlla script e input
+      prima di mettere il job in coda (`sd_dgl_check_inputs()`, nuova
+      nell'API C). Una richiesta senza `inputs` per uno script senza
+      parametri funziona come prima; uno script che non compila, o a cui
+      manca un input, ora riceve `400` alla consegna invece di diventare un
+      job `failed`. Nel fork il guardiano risponde per primo (`503` a server
+      fermo) e il job usa il contesto del custode come prima; il controllo
+      con `sd_dgl_check()` prima dei download non c'è più, perché lo script
+      è già stato controllato con i suoi input alla consegna;
+    - PuLID (#2506): l'embedding dell'identità è un file `.npy` letto con
+      `tensor::load`; `pulid::load_embedding` e il formato `.pulidembd` non
+      ci sono più (`docs/models/pulid.md` spiega come convertire un file
+      vecchio con un eseguibile precedente). Il fork non li usava;
+    - LoKR (#2507): un LoKR applicato a un layer lineare tiene le dimensioni
+      di batch dell'input, che prima finivano appiattite in due dimensioni;
+    - CI macOS (`deb32ba`): è la stessa correzione che il fork ha già preso
+      con la PR #30, quindi `build.yml` si unisce senza conflitti.
+
+    I file che upstream cambia non contengono chiamate dirette al driver
+    NVIDIA né blocchi `SD_USE_CUDA`, quindi la build CUDA non ha codice nuovo
+    che la build per CPU non compila.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza avvisi nei file del fork; i dodici programmi di `test/`
+    passano (809 controlli, con `test/run_unit_tests.sh`), e
+    `memory_guard_engine_test` ne fa ancora fallire tre su cinque se dal
+    ciclo di `ensure_capacity()` si toglie il memory guard; con il modello
+    sintetico passano `test/server_cancel_e2e.py` (46 controlli),
+    `test/server_guardian_e2e.py` (70) e `test/agenti_guardiano_test.py` con
+    un vero server (91), poi `test/termico_test.py` (161) e
+    `test/security_smoke.sh` (19); il catalogo dei built-in DGL è
+    aggiornato. Prove a mano, non nel repository: gli input con nome su un
+    vero server (16 controlli: input di testo e di byte, script senza
+    parametri, `400` alla consegna, errore durante l'esecuzione riportato
+    nel job, job in coda annullato); con `--params-backend disk` e il disco
+    escluso un job finisce `out_of_memory` e torna a funzionare quando il
+    segnale si ritira (6); sulla CPU, con 3,3 GiB di RAM tenuti da un altro
+    processo e `--memory-guard 60`, la UNet gira in 22 segmenti come prima
+    della sincronizzazione, e le immagini sono identiche pixel per pixel a
+    quelle della build precedente, con e senza memory guard. **Non
+    provato**: una GPU reale (la lettura in anticipo che carica i pesi sulla
+    GPU), Windows, macOS, un modello PuLID o LoKR.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
