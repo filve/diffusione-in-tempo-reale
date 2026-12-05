@@ -1,0 +1,29 @@
+1 VERSIONINFO
+FILEVERSION 0,0,@SD_WINDOWS_BUILD_NUMBER@,0
+PRODUCTVERSION 0,0,@SD_WINDOWS_BUILD_NUMBER@,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE @SD_RC_FILE_TYPE@
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "@SD_WINDOWS_COMPANY_NAME@"
+            VALUE "FileDescription", "@SD_RC_DESCRIPTION@"
+            VALUE "FileVersion", "@SD_RC_VERSION@"
+            VALUE "InternalName", "@SD_RC_INTERNAL_NAME@"
+            VALUE "LegalCopyright", "Copyright (c) 2023 leejet. Copyright (c) 2026 filve (modifications in this fork). MIT License."
+            VALUE "OriginalFilename", "@SD_RC_FILE_NAME@"
+            VALUE "ProductName", "@SD_WINDOWS_PRODUCT_NAME@"
+            VALUE "ProductVersion", "@SD_RC_VERSION@"
+            VALUE "Comments", "Fork of leejet/stable-diffusion.cpp, commit @SDCPP_BUILD_COMMIT@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
