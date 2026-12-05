@@ -2129,6 +2129,57 @@ sincronizzazioni future.
     quelle della build precedente, con e senza memory guard. **Non
     provato**: una GPU reale (la lettura in anticipo che carica i pesi sulla
     GPU), Windows, macOS, un modello PuLID o LoKR.
+
+    La sincronizzazione successiva, fino a `f036d77`, porta otto commit di
+    upstream (4 e 5 dicembre 2026) e sposta il sottomodulo `ggml` su
+    `5db9ef6`, che corregge solo SYCL. Quello che tocca il fork:
+    - controlli di memoria indicativi (#2519): una stima della memoria
+      libera, sulla GPU o in RAM, non basta più a rifiutare un'allocazione
+      che i limiti configurati permettono (`--max-vram`, `max_ram` e i
+      budget): il motore avvisa e prova ad allocare, e conta come errore solo
+      un'allocazione che fallisce davvero. Lo split su più GPU pianifica sulla
+      memoria libera di ogni device e, se non basta per tutti i blocchi, sulla
+      memoria totale; restano rigidi solo i limiti configurati. Nel fork le
+      quote della salute dei device valgono su tutte e tre le capacità, limiti
+      configurati compresi, quindi un device sotto sforzo offre la sua quota e
+      uno escluso non riceve blocchi. Il memory guard resta un obiettivo, come
+      prima; la quota della RAM abbassa ancora la stima, quindi oltre la quota
+      il motore ora avvisa e prova ad allocare invece di rifiutare; gli errori
+      di allocazione dei pesi tengono il codice `SD_ERROR_OUT_OF_MEMORY`.
+      `available_ram_bytes()` e `available_commit_bytes()` diventano
+      `available_host_memory()`, e i tre punti del fork che le usavano (il
+      pianificatore, la lettura della memoria di sistema e il campione di RAM
+      del memory guard) danno gli stessi valori di prima. La richiesta "che
+      non ci sta" di `test/memory_guard_engine_test.cpp` mancava solo la
+      stima del device, e ora proseguirebbe: adesso supera anche il budget e
+      fallisce ancora, e un controllo nuovo copre la richiesta a cui manca
+      solo la stima;
+    - `sd-cli` mostra le anteprime anche in modalità DGL (`--preview on`,
+      #2503);
+    - HIP passa la convrot W4A4 dal percorso INT8 comune (#2516);
+    - correzioni: normalizzazione dell'ingresso di wav2vec2 solo quando il
+      modello la chiede (#2518), dichiarazioni WebP con WebM spento (#2521),
+      CFG a batch su SYCL (#2522), fallback del prodotto INT8 solo per le
+      chiamate BLAS che ne hanno bisogno (#2524), nomi dei checkpoint di
+      Nucleus-Image nei documenti (#2511).
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza avvisi nei file del fork; i dodici programmi di `test/`
+    passano (810 controlli); `memory_guard_engine_test` fa fallire tre
+    controlli su sei se dal ciclo di `ensure_capacity()` si toglie il memory
+    guard, e quello nuovo se si toglie il proseguimento indicativo di
+    upstream; con il modello sintetico passano `test/server_cancel_e2e.py`
+    (46 controlli), `test/server_guardian_e2e.py` (70),
+    `test/agenti_guardiano_test.py` con un vero server (91),
+    `test/termico_test.py` (161) e `test/security_smoke.sh` (19); il
+    catalogo dei built-in DGL è aggiornato. Prove a mano, non nel
+    repository: gli input con nome su un vero server (16 controlli), il disco
+    escluso (6), e sulla CPU, con 3,3 GiB di RAM tenuti da un altro processo
+    e `--memory-guard 60`, la UNet gira in 22 segmenti come con la
+    sincronizzazione precedente e le immagini sono identiche pixel per pixel,
+    con e senza memory guard. **Non provato**: una GPU reale, quindi
+    nemmeno lo split su più GPU, e SYCL; le build CUDA, ROCm, Windows e macOS
+    le fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

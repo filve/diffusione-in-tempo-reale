@@ -27,7 +27,7 @@ namespace sd::system_memory {
 
     Info query() {
         Info info;
-        info.available_bytes = backend_fit::available_ram_bytes();
+        info.available_bytes = backend_fit::available_host_memory().available_bytes();
 #if defined(_WIN32)
         MEMORYSTATUSEX status{};
         status.dwLength = sizeof(status);
