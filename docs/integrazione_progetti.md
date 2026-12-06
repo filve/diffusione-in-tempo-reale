@@ -501,9 +501,12 @@ L'API usa opzioni opache: si crea un oggetto di opzioni, si impostano le chiavi
 per nome con `sd_opt_set_*` e lo si passa alla funzione che lo usa. Il ciclo di
 vita completo, nell'ordine tecnico corretto:
 
-1. **Logging** (prima di tutto): `sd_set_log_callback(cb, user_data)` — senza
+1. **Logging** (prima di tutto):
+   `sd_set_log_callback(cb, user_data, usa_thread_di_output)` — senza
    callback la libreria non stampa nulla; ogni messaggio arriva con livello
-   (`SD_LOG_DEBUG/INFO/WARN/ERROR`), testo e il puntatore `user_data`.
+   (`SD_LOG_DEBUG/INFO/WARN/ERROR`), testo e il puntatore `user_data`. Con
+   `true` i messaggi arrivano in ordine da un thread della libreria; con
+   `false` arrivano nel thread che li scrive, anche in parallelo fra loro.
 2. **Rilevamento hardware** (facoltativo ma consigliato):
    `sd_get_device_count()` + `sd_get_device_info(i, &info)` — non caricano
    nulla, si possono chiamare subito e da più thread. Alla prima chiamata
@@ -523,9 +526,12 @@ vita completo, nell'ordine tecnico corretto:
    legge solo i metadati del file: serve per sapere subito se il modello è
    riconosciuto.
 5. **Avanzamento** (facoltativo):
-   `sd_set_generation_progress_callback(ctx, cb, data)` riceve a ogni passo
+   `sd_ctx_set_progress_callback(ctx, cb, data, &opzioni)` riceve a ogni passo
    una struttura `sd_generation_progress_t` con fase, passo e totale — è ciò
-   che serve per una progress bar.
+   che serve per una progress bar. Lo stesso callback porta le anteprime
+   (`opzioni.preview`) e, nel campo `stage_data`, i dati del campionamento o
+   dei byte caricati; `opzioni.console_progress` tiene anche le barre sulla
+   console. Si registra a contesto fermo; un callback `NULL` lo toglie.
 6. **Opzioni di generazione**: `sd_img_gen_opt_t* gp = sd_img_gen_opt_create()`;
    poi `prompt`, `width`, `height`, `seed`, `sample.steps`... Le chiavi non
    impostate restano ai default della libreria; un `seed` non impostato è
@@ -1951,9 +1957,9 @@ sincronizzazioni future.
       (`ContextKeeper::with_context()`), quindi `execute_dgl_job()` avvia il
       `JobCancellationMonitor` dentro `with_context()`, con un'azione che
       chiama `sd_dgl_ctx_cancel()` proprio su quel contesto. Il job riporta
-      l'avanzamento in `progress`, e ogni contesto creato dal custode mostra
-      l'avanzamento degli script anche sulla console (`console_progress`, nel
-      gancio `create_context` del custode). Uno script che esaurisce la
+      l'avanzamento in `progress`, e lo mostra anche sulla console: la guardia
+      del job registra il suo callback con `console_progress` attivo. Uno
+      script che esaurisce la
       memoria finisce con il codice `out_of_memory`; dove il motore sa quale
       memoria mancava, il messaggio lo dice. Uno script legge i modelli solo
       dalle cartelle dei modelli (`--model-dir`), non il file dato con `-m`,
@@ -2180,6 +2186,81 @@ sincronizzazioni future.
     con e senza memory guard. **Non provato**: una GPU reale, quindi
     nemmeno lo split su più GPU, e SYCL; le build CUDA, ROCm, Windows e macOS
     le fa la CI della PR verso master.
+
+    La sincronizzazione successiva, fino a `6f3aac6`, porta quattro commit di
+    upstream (5 e 6 dicembre 2026). Quello che tocca il fork:
+    - un solo callback di avanzamento per contesto (#2531):
+      `sd_ctx_set_progress_callback()` prende il posto di
+      `sd_set_progress_callback()`, `sd_set_preview_callback()`,
+      `sd_set_generation_progress_callback()` e `sd_get_preview_info()`, che
+      non ci sono più, e porta anche le anteprime, i dati del campionamento e
+      del caricamento (`stage_data`) e `console_progress`, che non è più
+      un'opzione di `sd_dgl_ctx_set()`. L'accesso ai file impostato sul
+      contesto vale anche per gli script del suo contesto DGL, quindi il
+      server registra una regola sola, quella viva, che si scrive solo
+      all'avvio. I job del server passano ancora dal custode (recupero, VAE a
+      tasselli, codici d'errore), con la guardia nuova di upstream sul
+      contesto del tentativo; così anche gli script DGL, che usavano una
+      guardia tolta da upstream. Se la registrazione fallisce, il tentativo
+      finisce con il suo codice (`busy` o argomento non valido), che non avvia
+      un recupero. Il server non imposta più `console_progress` su ogni
+      contesto nuovo: lo chiede la guardia di ogni job;
+    - l'output della console passa da un solo thread (#2535): log e barre non
+      si mescolano più, i callback dei log girano su quel thread e
+      `sd_set_log_callback()` aspetta l'output in coda. I motivi degli errori
+      del fork (`sd::last_error`) si tengono per thread, quindi si annotano
+      in `log_printf()` e nel callback dei log di ggml, nel thread che
+      scrive, prima della coda; `test/api_robustness.cpp` controlla che
+      l'errore di un modello mancante nomini il file anche con un callback
+      dei log registrato;
+    - i tempi delle operazioni dei modelli in un punto solo (#2532) e un
+      include per le build senza header precompilato.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi fuori da ggml, e le righe toccate
+    dall'unione passano clang-format 18; i dodici programmi di `test/`
+    passano (811 controlli, con `test/run_unit_tests.sh`), e se l'annotazione
+    del motivo si sposta sul thread di output i due controlli dell'errore
+    del modello mancante di `api_robustness` falliscono; con il modello
+    sintetico passano `test/server_cancel_e2e.py` (46 controlli),
+    `test/server_guardian_e2e.py` (70) e `test/agenti_guardiano_test.py`
+    con un vero server (91), poi `test/termico_test.py` (161) e
+    `test/security_smoke.sh` (19); il catalogo dei built-in DGL è
+    aggiornato. Prova a mano, non nel repository: un job con anteprime
+    `proj` a ogni passo ne riceve 16 su 16 (PNG, passata 1), e la barra di
+    avanzamento resta sulla console del server. **Non provato**: una GPU
+    reale, e le build CUDA, ROCm, Windows e macOS, che fa la CI della PR
+    verso master.
+
+    La sincronizzazione successiva, fino a `825c96f`, porta tre commit di
+    upstream del 6 dicembre 2026:
+    - `--max-ram` passa dalle opzioni dei soli script DGL a quelle comuni di
+      `sd-cli` e `sd-server` (#2538): un tetto in GiB alla RAM dei pesi
+      gestiti, che arriva a ogni contesto creato con `to_context_opt()`,
+      anche a quelli che il custode ricrea; accanto c'è `--profile` del
+      fork, che non lo tocca. Il messaggio di `sd_ctx_create` fallito
+      diventa un errore e tiene il motivo del fork;
+    - `sd_set_log_callback()` prende un terzo argomento (#2539): con `true` i
+      callback dei log girano sul thread di output, con `false` nel thread
+      che scrive. `sd-cli` e `sd-server` restano sul thread di output;
+      l'annotazione del motivo degli errori sta in `log_printf()`, prima di
+      tutte e due le strade. I test del fork che registrano un callback
+      passano il terzo argomento: `api_robustness` usa il thread di output,
+      che è il caso che controlla. Nuovo anche
+      `sd_upscaler_set_progress_callback()`;
+    - meno memoria di lavoro per MiniMax H3 a segmenti (#2537).
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi fuori da ggml, e le righe toccate
+    dall'unione passano clang-format 18; i dodici programmi di `test/`
+    passano (811 controlli), e se l'annotazione del motivo passa nella
+    consegna al callback i due controlli dell'errore del modello mancante
+    di `api_robustness` falliscono; con il modello sintetico passano di
+    nuovo i cinque test e2e (46, 70, 91, 161 e 19 controlli), e il
+    catalogo dei built-in DGL è aggiornato. Prova a mano: le anteprime
+    `proj` di un job arrivano tutte e 16, e la barra di avanzamento resta
+    sulla console del server. **Non provato**: una GPU reale, e le build
+    CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

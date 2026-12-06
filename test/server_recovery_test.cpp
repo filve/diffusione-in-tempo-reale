@@ -1890,7 +1890,7 @@ static void test_with_context() {
 }
 
 int main() {
-    sd_set_log_callback([](enum sd_log_level_t, const char*, void*) {}, nullptr);
+    sd_set_log_callback([](enum sd_log_level_t, const char*, void*) {}, nullptr, false);
 
     test_ladder();
     test_start();

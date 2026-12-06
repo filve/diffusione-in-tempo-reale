@@ -11,6 +11,7 @@
 #include "core/ggml_tensor_utils.h"
 #include "core/last_error.h"
 #include "core/layer_split_partition.h"
+#include "core/progress.h"
 #include "core/segment_graph_bindings.h"
 #include "core/segment_weight_pipeline.h"
 #include "core/tensor_ggml.hpp"
@@ -632,9 +633,10 @@ namespace sd {
                 segment.input_refs.push_back(input);
             }
         }
-        const auto& plan            = segmented ? cached_plan : monolithic_plan;
+        const auto& plan = segmented ? cached_plan : monolithic_plan;
+        SegmentProgressScope segment_progress(task_.description.c_str(), plan.segments.size(), segmented);
         const bool segments_changed = plan.segments.size() != session_.logged_segment_count_;
-        if (segments_changed && (segmented || session_.logged_segment_count_ > 1)) {
+        if (!segment_progress.active() && segments_changed && (segmented || session_.logged_segment_count_ > 1)) {
             LOG_VERBOSE("%s using %zu segment%s", task_.description.c_str(),
                         plan.segments.size(), plan.segments.size() == 1 ? "" : "s");
         }
@@ -749,6 +751,7 @@ namespace sd {
             if (!weights.segment_start(index, ensure_capacity)) {
                 return fail_segment("weight preparation");
             }
+            segment_progress.weights_ready(index + 1);
             // Preparing weights can execute LoRA graphs and reclaim an idle workspace.
             if (!session_.workspace_.prepare(measurement)) {
                 last_compute_status_ = GGML_STATUS_ALLOC_FAILED;
@@ -824,6 +827,7 @@ namespace sd {
                 last_compute_status_ = GGML_STATUS_FAILED;
                 return fail_segment("workspace synchronization");
             }
+            segment_progress.computed(index + 1);
             // Final outputs and callbacks can still refer to cuts until this point.
             if (last) {
                 session_.cut_cache_.prune(segment.future_cut_names);
@@ -839,6 +843,7 @@ namespace sd {
             session_.logged_compute_bytes_ = std::move(peak_compute_bytes);
             session_.logged_segment_count_ = plan.segments.size();
         }
+        segment_progress.finish();
         return true;
     }
 

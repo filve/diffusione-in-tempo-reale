@@ -57,19 +57,12 @@ public:
     }
 };
 
-static void preview_callback(int step, int frame_count, const sd_tensor_t* const* tensors, bool is_noisy, void* data) {
-    std::vector<SDImage> views;
-    for (int i = 0; i < frame_count; ++i)
-        views.push_back(tensor_image_view(tensors[i]));
-    SDImage* frames = views.data();
-    (void)is_noisy;
-    if (frame_count <= 0 || frames == nullptr || frames[0].data == nullptr) {
+static void update_job_preview(AsyncGenerationJob& job, const sd_generation_progress_t& progress, const sd_sampling_progress_t& sampling) {
+    if (sampling.denoised.frame_count == 0)
         return;
-    }
-
-    AsyncGenerationJob* job      = static_cast<AsyncGenerationJob*>(data);
-    const SDImage& frame         = frames[0];
-    const sd_preview_info_t info = sd_get_preview_info();
+    const auto frame = tensor_image_view(sampling.denoised.frames[0]);
+    if (!frame.data)
+        return;
 
     auto image_bytes = encode_image_to_vector(EncodedImageFormat::PNG,
                                               frame.data,
@@ -83,28 +76,11 @@ static void preview_callback(int step, int frame_count, const sd_tensor_t* const
     }
 
     std::string b64 = base64_encode(image_bytes);
-    std::lock_guard<std::mutex> lock(job->preview_mutex);
-    job->preview_b64         = std::move(b64);
-    job->preview_step        = step < 0 ? -step : step;
-    job->preview_pass        = info.sample_pass;
-    job->preview_total_steps = info.total_steps;
-}
-
-static void clear_preview_callback() {
-    sd_set_preview_callback(nullptr, "none", 1, false, false, nullptr);
-}
-
-static void set_preview_callback(AsyncGenerationJob& job) {
-    const auto& mode = job.kind == AsyncJobKind::ImgGen ? job.img_gen.preview_mode : job.vid_gen.preview_mode;
-    if (mode == "none")
-        return;
-    int interval = job.kind == AsyncJobKind::ImgGen
-                       ? job.img_gen.preview_interval
-                       : job.vid_gen.preview_interval;
-    if (interval <= 0) {
-        interval = 1;
-    }
-    sd_set_preview_callback(preview_callback, mode.c_str(), interval, true, false, &job);
+    std::lock_guard<std::mutex> lock(job.preview_mutex);
+    job.preview_b64         = std::move(b64);
+    job.preview_step        = int(progress.completed);
+    job.preview_pass        = sampling.sample_pass;
+    job.preview_total_steps = int(progress.total);
 }
 
 static void update_job_progress(AsyncGenerationJob& job, const char* stage, const char* detail = "", int sample_pass = -1, int64_t completed = 0, int64_t total = 0, const char* unit = "") {
@@ -131,50 +107,44 @@ static void finish_job_progress(AsyncGenerationJob& job) {
 
 static void job_progress_callback(const sd_generation_progress_t* progress, void* data) noexcept {
     try {
-        auto& job = *static_cast<AsyncGenerationJob*>(data);
+        auto& job            = *static_cast<AsyncGenerationJob*>(data);
+        const auto* sampling = std::string_view(progress->stage) == "sampling"
+                                   ? static_cast<const sd_sampling_progress_t*>(progress->stage_data)
+                                   : nullptr;
         update_job_progress(job, progress->stage, progress->detail,
-                            progress->sample_pass, progress->completed, progress->total, progress->unit);
+                            sampling ? sampling->sample_pass : -1, progress->completed, progress->total, progress->unit);
+        if (sampling)
+            update_job_preview(job, *progress, *sampling);
     } catch (...) {
         // Progress callbacks must not unwind into the generation context.
     }
 }
 
-class JobCallbacksGuard {
+class JobProgressGuard {
     sd_ctx_t* ctx_;
+    sd_status_t status_;
 
 public:
-    JobCallbacksGuard(sd_ctx_t* ctx, AsyncGenerationJob& job)
+    JobProgressGuard(sd_ctx_t* ctx, AsyncGenerationJob& job)
         : ctx_(ctx) {
-        clear_preview_callback();
-        set_preview_callback(job);
-        sd_set_generation_progress_callback(ctx_, job_progress_callback, &job);
+        sd_progress_options_t options{};
+        options.console_progress = true;
+        if (job.kind == AsyncJobKind::ImgGen)
+            options.preview = {job.img_gen.preview_mode.c_str(), std::max(1, job.img_gen.preview_interval), true, false};
+        else if (job.kind == AsyncJobKind::VidGen)
+            options.preview = {job.vid_gen.preview_mode.c_str(), std::max(1, job.vid_gen.preview_interval), true, false};
+        status_ = sd_ctx_set_progress_callback(ctx_, job_progress_callback, &job, &options);
     }
 
-    ~JobCallbacksGuard() {
-        sd_set_generation_progress_callback(ctx_, nullptr, nullptr);
-        clear_preview_callback();
+    ~JobProgressGuard() {
+        if (status_ == SD_STATUS_OK && sd_ctx_set_progress_callback(ctx_, nullptr, nullptr, nullptr) != SD_STATUS_OK)
+            LOG_WARN("could not clear job progress callback: %s", sd_get_last_error());
     }
 
-    JobCallbacksGuard(const JobCallbacksGuard&)            = delete;
-    JobCallbacksGuard& operator=(const JobCallbacksGuard&) = delete;
-};
+    sd_status_t status() const { return status_; }
 
-class DglJobProgressGuard {
-    sd_dgl_ctx_t* ctx_;
-
-public:
-    DglJobProgressGuard(sd_dgl_ctx_t* ctx, AsyncGenerationJob& job) : ctx_(ctx) {
-        if (sd_dgl_ctx_set_progress_callback(ctx_, job_progress_callback, &job) != SD_STATUS_OK)
-            throw std::runtime_error(sd_dgl_error());
-    }
-
-    ~DglJobProgressGuard() {
-        if (sd_dgl_ctx_set_progress_callback(ctx_, nullptr, nullptr) != SD_STATUS_OK)
-            LOG_WARN("could not clear DGL job progress callback: %s", sd_dgl_error());
-    }
-
-    DglJobProgressGuard(const DglJobProgressGuard&)            = delete;
-    DglJobProgressGuard& operator=(const DglJobProgressGuard&) = delete;
+    JobProgressGuard(const JobProgressGuard&)            = delete;
+    JobProgressGuard& operator=(const JobProgressGuard&) = delete;
 };
 
 const char* async_job_kind_name(AsyncJobKind kind) {
@@ -497,7 +467,10 @@ bool execute_img_gen_job(ServerRuntime& runtime,
             runtime,
             job,
             [&](const ContextKeeper::ContextView& view) {
-                JobCallbacksGuard callbacks(view.ctx, job);
+                JobProgressGuard progress(view.ctx, job);
+                if (progress.status() != SD_STATUS_OK) {
+                    return false;
+                }
                 std::string message;
                 return generate_server_images(view.ctx, job.img_gen, results, message, view.force_vae_tiling);
             },
@@ -585,7 +558,10 @@ bool execute_vid_gen_job(ServerRuntime& runtime,
                 if (view.force_vae_tiling) {
                     sd_opt_set_bool(params.get(), "vae_tiling.enabled", true);
                 }
-                JobCallbacksGuard callbacks(view.ctx, job);
+                JobProgressGuard progress(view.ctx, job);
+                if (progress.status() != SD_STATUS_OK) {
+                    return false;
+                }
                 PromptImageCallbackGuard prompt_images(view.ctx, job.vid_gen.gen_params);
                 sd_result_t* produced = nullptr;
                 if (!generate_sd_video(view.ctx, params, &produced)) {
@@ -841,9 +817,6 @@ void configure_server_file_access(ServerModels& models, const SDSvrParams& param
     for (const auto& entry : config.embedding_map)
         policy.configured_files.insert(model_path_key(fs::weakly_canonical(fs::absolute(fs::u8path(entry.second)))));
     add_startup_model_sources(policy, config);
-    // The DGL context gets a copy of the policy: take the snapshot after the
-    // enrichment, or graphs cannot read from --lora-model-dir / --hires-upscalers-dir.
-    models.workspace_file_access = policy;
     if (params.download.autodl.value_or(false)) {
         std::vector<fs::path> roots;
         for (const auto& root : policy.models)
@@ -853,8 +826,7 @@ void configure_server_file_access(ServerModels& models, const SDSvrParams& param
 }
 
 bool apply_server_file_access(ServerModels& models, sd_ctx_t* ctx) {
-    return sd_ctx_set_file_access_callback(ctx, allowed_dgl_path, &models.file_access) == SD_STATUS_OK &&
-           sd_dgl_ctx_set_file_access_callback(sd_ctx_get_dgl_ctx(ctx), allowed_dgl_path, &models.workspace_file_access);
+    return sd_ctx_set_file_access_callback(ctx, allowed_dgl_path, &models.file_access) == SD_STATUS_OK;
 }
 
 std::vector<sd_dgl_input_t> dgl_input_bindings(const std::vector<DglJobInput>& inputs) {
@@ -918,7 +890,12 @@ static bool execute_dgl_job(ServerRuntime& runtime,
         const bool ran = runtime.keeper->with_context(
             [&](sd_ctx_t* ctx) {
                 auto* dgl = sd_ctx_get_dgl_ctx(ctx);
-                DglJobProgressGuard progress(dgl, job);
+                JobProgressGuard progress(ctx, job);
+                if (progress.status() != SD_STATUS_OK) {
+                    status        = progress.status();
+                    error_message = sd_get_last_error();
+                    return false;
+                }
                 JobCancellationMonitor cancellation(job, [dgl]() {
                     sd_dgl_ctx_cancel(dgl);
                 });

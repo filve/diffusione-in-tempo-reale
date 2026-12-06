@@ -88,8 +88,8 @@ int main(int argc, const char** argv) {
     ctx_params.lora_model_dir.clear();
     SDGenerationParams default_gen_params;
 
-    sd_set_log_callback(sd_log_cb, (void*)&svr_params);
     const sd_profile::Level profile_level = parse_args(argc, argv, svr_params, ctx_params, default_gen_params);
+    const LogCallbackRegistration log_callback(sd_log_cb, &svr_params);
 
     LOG_VERBOSE("version: %s", version_string().c_str());
     LOG_VERBOSE("%s", sd_get_system_info());
@@ -136,8 +136,6 @@ int main(int argc, const char** argv) {
         std::string problem;
         if (!apply_server_file_access(models, ctx.get())) {
             problem = std::string("could not restrict the file access of the context: ") + sd_get_last_error();
-        } else if (!sd_dgl_ctx_set(sd_ctx_get_dgl_ctx(ctx.get()), "console_progress", "on")) {
-            problem = std::string("could not keep the progress of DGL jobs on the console: ") + sd_dgl_error();
         }
         if (!problem.empty()) {
             failure         = GenerationFailure();
@@ -229,7 +227,7 @@ int main(int argc, const char** argv) {
     index_html = "Stable Diffusion Server is running";
 #endif
     register_index_endpoints(svr, svr_params, index_html);
-    register_media_view_endpoint(svr, svr_params.media_view, models.workspace_file_access.output);
+    register_media_view_endpoint(svr, svr_params.media_view, models.file_access.output);
     register_openai_api_endpoints(svr, runtime);
     register_sdapi_endpoints(svr, runtime);
     register_sdcpp_api_endpoints(svr, runtime);
