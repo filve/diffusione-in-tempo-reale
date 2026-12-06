@@ -585,6 +585,11 @@ ArgOptions SDContextParams::get_options() {
          "or auto (picks one from the model size, the free RAM and the free GPU memory). Options given explicitly on the command line always win",
          0,
          &profile},
+        {"",
+         "--max-ram",
+         "optional host memory budget in GiB for managed weight buffers. 0 disables the explicit limit",
+         0,
+         &max_ram},
     };
 
     options.int_options = {
@@ -1122,6 +1127,7 @@ std::string SDContextParams::to_string() const {
         << "  sampler_rng_type: " << sampler_rng_type << ",\n"
         << "  offload_params_to_cpu: " << (offload_params_to_cpu ? "true" : "false") << ",\n"
         << "  max_vram: \"" << max_vram << "\",\n"
+        << "  max_ram: \"" << max_ram << "\",\n"
         << "  disable_prefetch: " << disable_prefetch << ",\n"
         << "  disable_segmented_compute: " << disable_segmented_compute << ",\n"
         << "  batched_cfg: " << batched_cfg << ",\n"
@@ -1162,6 +1168,7 @@ bool SDContextParams::configure_dgl(sd_dgl_ctx_t* ctx) const {
         return !option || sd_dgl_ctx_set(ctx, key, std::to_string(*option).c_str());
     };
     return (!max_vram || sd_dgl_ctx_set(ctx, "max_vram", max_vram->c_str())) &&
+           (!max_ram || max_ram->empty() || sd_dgl_ctx_set(ctx, "max_ram", max_ram->c_str())) &&
            (!linear_type || sd_dgl_ctx_set(ctx, "linear_type", linear_type->c_str())) &&
            set("auto_fit", auto_fit) &&
            set("conditioning_cache_size", conditioning_cache_size) &&
@@ -1232,6 +1239,7 @@ SDOptPtr SDContextParams::to_context_opt() {
     opt.set_bool("force_sdxl_vae_conv_scale", force_sdxl_vae_conv_scale);
     opt.set_string("vae_format", vae_format);
     opt.set_string("max_vram", max_vram);
+    opt.set_string("max_ram", max_ram);
     opt.set_bool("disable_prefetch", disable_prefetch);
     opt.set_bool("disable_segmented_compute", disable_segmented_compute);
     opt.set_bool("batched_cfg", batched_cfg);
