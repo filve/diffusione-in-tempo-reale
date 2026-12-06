@@ -501,9 +501,12 @@ L'API usa opzioni opache: si crea un oggetto di opzioni, si impostano le chiavi
 per nome con `sd_opt_set_*` e lo si passa alla funzione che lo usa. Il ciclo di
 vita completo, nell'ordine tecnico corretto:
 
-1. **Logging** (prima di tutto): `sd_set_log_callback(cb, user_data)` — senza
+1. **Logging** (prima di tutto):
+   `sd_set_log_callback(cb, user_data, usa_thread_di_output)` — senza
    callback la libreria non stampa nulla; ogni messaggio arriva con livello
-   (`SD_LOG_DEBUG/INFO/WARN/ERROR`), testo e il puntatore `user_data`.
+   (`SD_LOG_DEBUG/INFO/WARN/ERROR`), testo e il puntatore `user_data`. Con
+   `true` i messaggi arrivano in ordine da un thread della libreria; con
+   `false` arrivano nel thread che li scrive, anche in parallelo fra loro.
 2. **Rilevamento hardware** (facoltativo ma consigliato):
    `sd_get_device_count()` + `sd_get_device_info(i, &info)` — non caricano
    nulla, si possono chiamare subito e da più thread. Alla prima chiamata
@@ -2228,6 +2231,36 @@ sincronizzazioni future.
     avanzamento resta sulla console del server. **Non provato**: una GPU
     reale, e le build CUDA, ROCm, Windows e macOS, che fa la CI della PR
     verso master.
+
+    La sincronizzazione successiva, fino a `825c96f`, porta tre commit di
+    upstream del 6 dicembre 2026:
+    - `--max-ram` passa dalle opzioni dei soli script DGL a quelle comuni di
+      `sd-cli` e `sd-server` (#2538): un tetto in GiB alla RAM dei pesi
+      gestiti, che arriva a ogni contesto creato con `to_context_opt()`,
+      anche a quelli che il custode ricrea; accanto c'è `--profile` del
+      fork, che non lo tocca. Il messaggio di `sd_ctx_create` fallito
+      diventa un errore e tiene il motivo del fork;
+    - `sd_set_log_callback()` prende un terzo argomento (#2539): con `true` i
+      callback dei log girano sul thread di output, con `false` nel thread
+      che scrive. `sd-cli` e `sd-server` restano sul thread di output;
+      l'annotazione del motivo degli errori sta in `log_printf()`, prima di
+      tutte e due le strade. I test del fork che registrano un callback
+      passano il terzo argomento: `api_robustness` usa il thread di output,
+      che è il caso che controlla. Nuovo anche
+      `sd_upscaler_set_progress_callback()`;
+    - meno memoria di lavoro per MiniMax H3 a segmenti (#2537).
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi fuori da ggml, e le righe toccate
+    dall'unione passano clang-format 18; i dodici programmi di `test/`
+    passano (811 controlli), e se l'annotazione del motivo passa nella
+    consegna al callback i due controlli dell'errore del modello mancante
+    di `api_robustness` falliscono; con il modello sintetico passano di
+    nuovo i cinque test e2e (46, 70, 91, 161 e 19 controlli), e il
+    catalogo dei built-in DGL è aggiornato. Prova a mano: le anteprime
+    `proj` di un job arrivano tutte e 16, e la barra di avanzamento resta
+    sulla console del server. **Non provato**: una GPU reale, e le build
+    CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

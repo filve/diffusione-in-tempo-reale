@@ -168,6 +168,7 @@ struct SDContextParams {
     int memory_guard = 0;
     std::string profile;
     bool disable_backend_fallback = false;
+    std::optional<std::string> max_ram;
     std::optional<bool> disable_prefetch;
     std::optional<bool> disable_segmented_compute;
     std::optional<bool> eager_load;

@@ -132,16 +132,17 @@ int main() {
     CHECK(sd_get_last_error_code(message, sizeof(message)) == SD_ERROR_MODEL_FILE && strstr(message, "nonexistent") != nullptr,
           "a missing model is a model file error that names the file");
 
-    // With a log callback the lines reach it from the library's output thread, here a slow one like a busy
-    // console; the reason belongs to the thread that logged it all the same.
+    // With a log callback on the library's output thread, here a slow one like a busy console, the lines
+    // reach it later; the reason belongs to the thread that logged it all the same.
     sd_set_log_callback(
         [](enum sd_log_level_t, const char*, void*) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); },
-        nullptr);
+        nullptr,
+        true);
     CHECK(sd_generate_image(ctx, request, &missing_result) != SD_STATUS_OK &&
               sd_get_last_error_code(message, sizeof(message)) == SD_ERROR_MODEL_FILE &&
               strstr(message, "nonexistent") != nullptr,
           "with a log callback, the error still names the file");
-    sd_set_log_callback(nullptr, nullptr);
+    sd_set_log_callback(nullptr, nullptr, true);
     sd_opt_free(request);
     sd_ctx_free(ctx);
 

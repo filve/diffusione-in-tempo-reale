@@ -778,7 +778,7 @@ int main(int argc, const char* argv[]) {
         if (sd_ctx == nullptr) {
             log_callback.flush();
             const std::string reason = last_error_text();
-            LOG_INFO("sd_ctx_create failed%s%s", reason.empty() ? "" : " (", reason.empty() ? "" : (reason + ")").c_str());
+            LOG_ERROR("sd_ctx_create failed%s%s", reason.empty() ? "" : " (", reason.empty() ? "" : (reason + ")").c_str());
             return 1;
         }
 
