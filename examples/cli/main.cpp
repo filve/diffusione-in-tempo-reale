@@ -364,16 +364,19 @@ std::string format_frame_idx(std::string pattern, int frame_idx) {
 
 int continuous_preview_counter = 0;
 
-void step_callback(int step, int frame_count, const sd_tensor_t* const* tensors, bool is_noisy, void* data) {
+static void preview_progress(const sd_generation_progress_t* progress, void* data) noexcept try {
+    if (strcmp(progress->stage, "sampling") != 0 || !progress->stage_data)
+        return;
+    const auto& sampling   = *static_cast<const sd_sampling_progress_t*>(progress->stage_data);
+    const auto* cli_params = static_cast<const SDCliParams*>(data);
+    const auto& frames     = cli_params->preview_noisy ? sampling.noisy : sampling.denoised;
+    const int frame_count  = frames.frame_count;
+    if (frame_count == 0)
+        return;
     std::vector<SDImage> views;
     for (int i = 0; i < frame_count; ++i)
-        views.push_back(tensor_image_view(tensors[i]));
+        views.push_back(tensor_image_view(frames.frames[i]));
     SDImage* image = views.data();
-    (void)step;
-    (void)is_noisy;
-    SDCliParams* cli_params = (SDCliParams*)data;
-    // is_noisy is set to true if the preview corresponds to noisy latents, false if it's denoised latents
-    // unused in this app, it will either be always noisy or always denoised here
     if (frame_count == 1) {
         fs::path path = fs::u8path(cli_params->preview_path.empty() ? "preview.png" : cli_params->preview_path);
         if (encoded_image_format_from_path(path.u8string()) == EncodedImageFormat::UNKNOWN)
@@ -402,11 +405,8 @@ void step_callback(int step, int frame_count, const sd_tensor_t* const* tensors,
             LOG_ERROR("save preview video to '%s' failed", path.u8string().c_str());
         }
     }
-}
-
-void dgl_step_callback(const sd_preview_info_t* info, int step, int frame_count, const sd_tensor_t* const* frames, bool is_noisy, void* data) {
-    (void)info;
-    step_callback(step, frame_count, frames, is_noisy, data);
+} catch (const std::exception& error) {
+    LOG_ERROR("preview failed: %s", error.what());
 }
 
 static fs::path get_video_audio_sidecar_path(const SDCliParams& cli_params) {
@@ -577,25 +577,22 @@ int main(int argc, const char* argv[]) {
     SDGenerationParams gen_params;
     gen_params.seed = 42;
 
-    sd_set_log_callback(sd_log_cb, (void*)&cli_params);
     parse_args(argc, argv, cli_params, ctx_params, gen_params);
+    const LogCallbackRegistration log_callback(sd_log_cb, &cli_params);
     if (!ctx_params.apply_device_health_option()) {
         return 1;
     }
 
+    const bool preview_enabled = cli_params.preview_method != "none" && cli_params.preview_method != "off";
+    sd_progress_options_t progress_options{
+        true, {cli_params.preview_method.c_str(), cli_params.preview_interval, !cli_params.preview_noisy, cli_params.preview_noisy}};
     if (cli_params.mode == DGL) {
-        DGLPreviewOptions preview;
-        if (cli_params.preview_method != previews_str[0] && cli_params.preview_method != "off") {
-            if (cli_params.preview_method != "on") {
-                LOG_WARN("DGL previews use the method selected by the script. Use --preview on to enable previews without this warning.");
-            }
-            preview.callback = dgl_step_callback;
-            preview.interval = cli_params.preview_interval;
-            preview.denoised = !cli_params.preview_noisy;
-            preview.noisy    = cli_params.preview_noisy;
-            preview.data     = &cli_params;
-        }
-        return cli_params.dgl.run(ctx_params, gen_params.embed_image_metadata, preview);
+        if (preview_enabled && cli_params.preview_method != "on")
+            LOG_WARN("DGL previews use the method selected by the script. Use --preview on to enable previews without this warning.");
+        // A decoder supplied by the script takes precedence over projection.
+        progress_options.preview.mode = "tae";
+        return cli_params.dgl.run(ctx_params, gen_params.embed_image_metadata,
+                                  preview_enabled ? preview_progress : nullptr, &cli_params, progress_options, log_callback);
     }
 
     if (cli_params.mode == METADATA) {
@@ -614,16 +611,6 @@ int main(int argc, const char* argv[]) {
 
     if (gen_params.fps)
         cli_params.preview_fps = *gen_params.fps;
-
-    if (sd_set_preview_callback(step_callback,
-                                cli_params.preview_method.c_str(),
-                                cli_params.preview_interval,
-                                !cli_params.preview_noisy,
-                                cli_params.preview_noisy,
-                                (void*)&cli_params) != SD_STATUS_OK) {
-        LOG_ERROR("%s", sd_get_last_error());
-        return 1;
-    }
 
     LOG_VERBOSE("version: %s", version_string().c_str());
     LOG_VERBOSE("%s", sd_get_system_info());
@@ -669,6 +656,7 @@ int main(int argc, const char* argv[]) {
                                                ctx_params.n_threads.value_or(0),
                                                loras.empty() ? nullptr : loras.data(),
                                                (int)loras.size());
+        log_callback.flush();
         if (!success) {
             LOG_ERROR("convert '%s'/'%s' to '%s' failed",
                       ctx_params.model_path.c_str(),
@@ -788,8 +776,15 @@ int main(int argc, const char* argv[]) {
         SDCtxPtr sd_ctx(create_sd_context(sd_ctx_params));
 
         if (sd_ctx == nullptr) {
+            log_callback.flush();
             const std::string reason = last_error_text();
             LOG_INFO("sd_ctx_create failed%s%s", reason.empty() ? "" : " (", reason.empty() ? "" : (reason + ")").c_str());
+            return 1;
+        }
+
+        if (preview_enabled &&
+            sd_ctx_set_progress_callback(sd_ctx.get(), preview_progress, &cli_params, &progress_options) != SD_STATUS_OK) {
+            LOG_ERROR("%s", sd_get_last_error());
             return 1;
         }
 
@@ -845,6 +840,7 @@ int main(int argc, const char* argv[]) {
         }
 
         if (!results) {
+            log_callback.flush();
             const std::string reason = last_error_text();
             LOG_ERROR("generate failed%s%s", reason.empty() ? "" : " (", reason.empty() ? "" : (reason + ")").c_str());
             return 1;
@@ -887,6 +883,7 @@ int main(int argc, const char* argv[]) {
 
     if (!video_info.empty() && results.count() > 0)
         video_info = results.generation_info(0);
+    log_callback.flush();
     if (!save_results(cli_params, ctx_params, gen_params, results, num_results, generated_audio, video_info)) {
         free_sd_audio(generated_audio);
         return 1;
