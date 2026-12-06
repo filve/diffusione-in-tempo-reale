@@ -335,6 +335,8 @@ set_property(
   SDCPP_BUILD_COMMIT=${SDCPP_BUILD_COMMIT} SDCPP_BUILD_VERSION=${SDCPP_BUILD_VERSION}
 )
 
+include(cmake/windows_version_info.cmake)
+
 if(SD_BUILD_SHARED_LIBS)
     message("-- Build shared library")
     message(${SD_LIB_SOURCES})
@@ -352,6 +354,7 @@ else()
     endif()
     add_library(${SD_LIB} STATIC ${SD_LIB_SOURCES})
 endif()
+sd_add_windows_version_info(${SD_LIB} "stable-diffusion - diffusione-in-tempo-reale")
 
 if(MSVC)
     target_compile_options(${SD_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/bigobj>)

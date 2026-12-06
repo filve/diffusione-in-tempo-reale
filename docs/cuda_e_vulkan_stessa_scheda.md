@@ -111,13 +111,16 @@ trattarli come una scheda e tenere CUDA (è quello che fa ora Aletheia: reposito
 scheda dedicata con più memoria libera e, per la scheda doppia, tiene CUDA.
 
 **Prova rapida, senza cambiare il programma che avvia il motore.** Nascondi il modulo Vulkan: il motore elenca
-solo `CUDA0` e `CPU` (si perde anche la GPU integrata, che qui non serve). In PowerShell, nella cartella del
-motore:
+solo `CUDA0` e `CPU` (si perde anche la GPU integrata, che qui non serve). Il motore cerca i moduli solo nella
+sua cartella e in quella di lavoro, non nelle sottocartelle: basta spostare la DLL in una sottocartella, senza
+cambiarle nome. Un nome come `ggml-vulkan.dll.off` darebbe a una DLL un'estensione finta, che gli antivirus
+possono scambiare per un eseguibile camuffato. In PowerShell, nella cartella del motore:
 
 ```powershell
-Rename-Item ggml-vulkan.dll ggml-vulkan.dll.off     # il motore non carica più Vulkan
+New-Item -ItemType Directory -Force spenti | Out-Null
+Move-Item ggml-vulkan.dll spenti\     # il motore non carica più Vulkan
 # ...prova...
-Rename-Item ggml-vulkan.dll.off ggml-vulkan.dll     # rimette tutto a posto
+Move-Item spenti\ggml-vulkan.dll .    # rimette tutto a posto
 ```
 
 **Quanta RAM è libera e chi la occupa**, prima di una generazione grande (PowerShell):

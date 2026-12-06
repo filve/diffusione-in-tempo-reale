@@ -520,3 +520,22 @@ cmake --build build --config Release --parallel 1
 
 This setting controls MSVC's `/MP` option, not CUDA compiler parallelism or a
 hard CPU usage limit. For Ninja job limits, see [Ninja](#ninja).
+
+## Windows version information
+
+When built with MSVC or clang-cl, `sd-cli.exe`, `sd-server.exe` and, in shared
+builds, `stable-diffusion.dll` carry version information: Explorer shows it
+under Properties > Details, and Task Manager shows the description. The
+publisher and the product come from `SD_WINDOWS_COMPANY_NAME` (default `filve`)
+and `SD_WINDOWS_PRODUCT_NAME` (default `diffusione-in-tempo-reale`):
+
+```shell
+cmake -S . -B build -DSD_WINDOWS_COMPANY_NAME="Your name"
+```
+
+The numeric file version is `0.0.<commit count>.0`, the number in the release
+names, and the text version is the output of `git describe --tags`. A shallow
+clone cannot count commits: there the numeric version is `0.0.0.0` and the text
+version is the commit hash. The ggml DLLs come from the ggml submodule and carry
+no version information, and neither do builds with other compilers, such as
+MinGW or the GNU-like Clang of the ROCm build for Windows.

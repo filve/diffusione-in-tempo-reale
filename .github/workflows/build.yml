@@ -19,6 +19,7 @@ on:
         "docker/Dockerfile*",
         "scripts/ci-cuda-cache.sh",
         "**/CMakeLists.txt",
+        "cmake/**",
         "**/Makefile",
         "**/*.h",
         "**/*.hpp",
@@ -43,6 +44,7 @@ on:
         "docker/Dockerfile*",
         "scripts/ci-cuda-cache.sh",
         "**/CMakeLists.txt",
+        "cmake/**",
         "**/Makefile",
         "**/*.h",
         "**/*.hpp",
@@ -425,6 +427,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v5
@@ -554,6 +557,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v5
