@@ -6,7 +6,7 @@ set(SD_WINDOWS_PRODUCT_NAME "diffusione-in-tempo-reale" CACHE STRING
 
 # The numeric version holds the commit count, the number in the release names; a shallow clone cannot count.
 set(SD_WINDOWS_BUILD_NUMBER 0)
-if(WIN32 AND GIT_EXE)
+if(MSVC AND GIT_EXE)
     execute_process(COMMAND ${GIT_EXE} rev-parse --is-shallow-repository
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         OUTPUT_VARIABLE sd_windows_shallow
@@ -27,7 +27,9 @@ if(WIN32 AND GIT_EXE)
 endif()
 
 function(sd_add_windows_version_info target description)
-    if(NOT WIN32 OR NOT CMAKE_RC_COMPILER)
+    # Only with the MSVC-like compilers (cl, clang-cl): in the ROCm build for Windows, GNU-like Clang with Unix
+    # Makefiles, the resource step leaves no .res file and the link fails.
+    if(NOT MSVC OR NOT CMAKE_RC_COMPILER)
         return()
     endif()
     get_target_property(type ${target} TYPE)
