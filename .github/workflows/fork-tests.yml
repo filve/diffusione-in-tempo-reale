@@ -98,3 +98,27 @@ jobs:
             build/unit-tests/*.log
             /tmp/sd-server-*.log
           if-no-files-found: ignore
+
+  # The SYCL container image builds the library without the precompiled header (oneAPI cannot use it with -fsycl),
+  # and only on pushes to master. The header brings every .hpp of the library into every source, so a source that
+  # misses an include builds everywhere else and breaks that image only after the merge; this job finds it in the
+  # pull request.
+  library-without-pch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential ninja-build
+
+      - name: Build the library without the precompiled header
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_PCH=OFF -DSD_BUILD_EXAMPLES=OFF
+          cmake --build build --target stable-diffusion

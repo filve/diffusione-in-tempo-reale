@@ -2405,6 +2405,21 @@ sincronizzazioni future.
     compila più `examples/common/media_metadata.cpp`, che upstream ha tolto;
     i dodici programmi passano anche così.
 
+    Dopo le sincronizzazioni fino a `825c96f` (voce 25) l'immagine container
+    SYCL del `master` non si costruiva più: `src/api/generation_program.cpp`
+    usava `sd_type_to_ggml_type()` senza includere `core/util.h`, che gli
+    arrivava da `dgl/run_events.h` finché upstream non ha tolto
+    quell'include. Le altre build non se ne accorgono, perché l'header
+    precompilato porta in ogni sorgente tutti i `.hpp` della libreria; la
+    build SYCL non può usarlo, e l'immagine si costruisce solo con i push sul
+    `master`. Il sorgente ora include `core/util.h`, e il workflow ha un
+    secondo job che compila la libreria senza l'header precompilato
+    (`-DSD_BUILD_PCH=OFF`): un `#include` mancante si vede così già nella
+    pull request. Provato qui: con le opzioni del job il sorgente di prima dà
+    l'errore della CI e quello corretto compila; con la correzione tutti i 233
+    sorgenti della libreria che usano l'header precompilato superano anche
+    senza di esso il controllo della sintassi di GCC 13.
+
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
 con un modello reale (inclusa la memory guard e la discesa di profilo del server

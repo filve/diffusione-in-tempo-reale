@@ -32,8 +32,10 @@ sezione "Sicurezza".
 Nella CI il workflow [`fork-tests.yml`](../.github/workflows/fork-tests.yml) fa girare tutto questo su Linux, con
 una build per CPU, a ogni pull request e a ogni push su `master`, `fix_to_claude` e `fork-pull`:
 `run_unit_tests.sh`, poi il modello di `make_sd15_synth.py` con `server_cancel_e2e.py`, `server_guardian_e2e.py`
-e `agenti_guardiano_test.py`, poi `termico_test.py` e `security_smoke.sh`. Il fuzzing resta da fare a mano. Il
-file esiste solo nel fork, quindi le sincronizzazioni con leejet non lo toccano.
+e `agenti_guardiano_test.py`, poi `termico_test.py` e `security_smoke.sh`. Accanto, un secondo job compila la
+libreria senza l'header precompilato (`-DSD_BUILD_PCH=OFF`), come l'immagine container SYCL, che si costruisce solo
+con i push sul `master`: così un `#include` mancante si vede già nella pull request. Il fuzzing resta da fare a
+mano. Il file esiste solo nel fork, quindi le sincronizzazioni con leejet non lo toccano.
 
 Per il fuzzing è consigliata una build con AddressSanitizer:
 

@@ -9,6 +9,7 @@
 #include "core/backend_fit.h"
 #include "core/device_health.h"
 #include "core/image_geometry.h"
+#include "core/util.h"
 #include "model/vae/geometry.hpp"
 #include "name_conversion.h"
 #include "runtime/guidance.h"
