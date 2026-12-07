@@ -40,16 +40,16 @@ struct ScriptedManager : DeviceResidencyManager {
         return true;
     }
     bool assign_compute_backend(const std::vector<ggml_tensor*>&, ggml_backend_t) override { return true; }
-    bool prepare_params(const std::vector<ggml_tensor*>&, uintptr_t) override { return true; }
+    sd::AllocStatus prepare_params_status(const std::vector<ggml_tensor*>&, uintptr_t) override { return sd::AllocStatus::Success; }
     void release_compute_backend_params(const std::vector<ggml_tensor*>&) override {}
     void evict_compute_backend_params(const std::vector<ggml_tensor*>&) override {}
     WeightResidencyInfo inspect_compute_backend_params(const std::vector<ggml_tensor*>&) const override { return {}; }
     void update_runtime_residency(uintptr_t, ggml_backend_t, size_t) override {}
-    bool ensure_compute_backend_capacity(const DeviceMemoryRequest& request,
-                                         const std::vector<ggml_tensor*>& required_params,
-                                         const std::vector<std::vector<ggml_tensor*>>& preferred_eviction_order,
-                                         const std::vector<ggml_tensor*>& protected_params,
-                                         std::string* device_memory_error) override {
+    sd::AllocStatus reserve_compute_backend_capacity(const DeviceMemoryRequest& request,
+                                                     const std::vector<ggml_tensor*>& required_params,
+                                                     const std::vector<std::vector<ggml_tensor*>>& preferred_eviction_order,
+                                                     const std::vector<ggml_tensor*>& protected_params,
+                                                     std::string* device_memory_error) override {
         return execution_engine()->ensure_capacity(*this, request, required_params, preferred_eviction_order, protected_params,
                                                    device_memory_error);
     }
