@@ -2261,6 +2261,40 @@ sincronizzazioni future.
     `proj` di un job arrivano tutte e 16, e la barra di avanzamento resta
     sulla console del server. **Non provato**: una GPU reale, e le build
     CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
+
+    La sincronizzazione successiva, fino a `da1c031`, porta un commit di
+    upstream del 7 dicembre 2026: MiniMax H3 usa meno VRAM con una
+    suddivisione adattiva dei token (#2541). Quando il device non ha memoria
+    per il grafo intero, `GGMLRunner::compute_with_token_tiles()` lo calcola
+    a blocchi di righe di token, più piccoli dopo ogni allocazione fallita,
+    e ricorda la misura che ha funzionato; sulla CPU, con più device o senza
+    il calcolo a segmenti calcola il grafo intero come prima. Per
+    distinguere un device pieno dagli altri errori, le funzioni di
+    allocazione rendono `sd::AllocStatus` invece di `bool`:
+    `prepare_params()` e `ensure_compute_backend_capacity()` restano come
+    involucri, e i gestori di residenza implementano
+    `prepare_params_status()` e `reserve_compute_backend_capacity()`. Nel
+    motore di esecuzione la memory guard del fork resta com'era:
+    `ensure_capacity()` rende `AllocStatus::Success` solo quando la
+    richiesta ci sta e la soglia è rispettata, e una richiesta che ci sta
+    ma resta sopra la soglia gira lo stesso. Il calcolo a segmenti usa la
+    nuova `can_segment_graph()` di upstream, che fa lo stesso controllo del
+    fork, e tiene i segmenti del fork sulla CPU quando i pesi arrivano dal
+    disco. Il gestore finto di `test/memory_guard_engine_test.cpp` segue le
+    funzioni nuove.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi, e le righe toccate dall'unione passano
+    clang-format 18; i dodici programmi di `test/` passano (811 controlli),
+    e se il primo controllo di `ensure_capacity()` ignora la soglia due
+    controlli di `memory_guard_engine_test` falliscono; con il modello
+    sintetico passano i cinque test e2e (46, 70, 91, 161 e 19 controlli), e
+    il catalogo dei built-in DGL è aggiornato. Senza l'header precompilato
+    i sorgenti della libreria superano il controllo della sintassi, tranne
+    `src/api/generation_program.cpp`, corretto a parte su `fix_to_claude`
+    (voce 28). **Non provato**: una GPU reale, quindi la suddivisione dei
+    token di MiniMax H3, e le build CUDA, ROCm, Windows e macOS, che fa la
+    CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
