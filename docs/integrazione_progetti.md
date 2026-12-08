@@ -2295,6 +2295,38 @@ sincronizzazioni future.
     (voce 28). **Non provato**: una GPU reale, quindi la suddivisione dei
     token di MiniMax H3, e le build CUDA, ROCm, Windows e macOS, che fa la
     CI della PR verso master.
+
+    La sincronizzazione successiva, fino a `baf0da0`, porta tre commit di
+    upstream dell'8 dicembre 2026. Il più grande aggiunge l'attenzione INT8
+    per CUDA e un'opzione sola per scegliere l'attenzione (#2547):
+    `--attn-type` accetta `auto`, `flash`, `sage`, `int8` (o `i8`) e `off`,
+    anche modulo per modulo (`auto,te=off,vae=flash`); `sage` e `int8`
+    valgono solo per il modello di diffusione, con CUDA. `--flash-attn` e
+    `--sage-attn` ora si sommano a `--attn-type`, `--fa` e `--diffusion-fa`
+    funzionano ancora con un avviso, e i loader DGL prendono `attn_type`
+    accanto a `flash_attn_mode` e `sage_attn`. Gli altri due sono per Metal:
+    la flash attention accesa in modalità `auto` (#2550) e nuovi kernel
+    IM2COL e di copia (#2551). Nei conflitti `SDContextParams` tiene
+    `apply_device_health_option()` del fork accanto ad `append_attn_type()`
+    di upstream, e `DiT` tiene `check_v_parameterization_for_sd2()` del
+    fork, che distingue un controllo fallito da eps, accanto a
+    `check_quantized_attention()`, che prende il posto di
+    `set_sage_attention_enabled()`. Il `LEGGIMI.txt` del pacchetto Windows
+    CUDA e Vulkan ora indica `--attn-type` invece di `--flash-attn`.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi, e le righe toccate dall'unione passano
+    clang-format 18; i dodici programmi di `test/` passano (811 controlli),
+    e anche il test del pacchetto Windows (23 controlli); con il modello
+    sintetico `sd-cli` genera con `--attn-type auto,te=off` e
+    `--memory-guard 90`, con `--attn-type int8` sulla CPU si ferma e il
+    messaggio di upstream arriva nella ragione dell'errore, e con
+    `--diffusion-fa` genera e avvisa; passano i cinque test e2e (46, 70,
+    91, 161 e 19 controlli), il catalogo dei built-in DGL è aggiornato e
+    senza l'header precompilato tutti i 233 sorgenti della libreria
+    superano il controllo della sintassi. **Non provato**: una GPU reale,
+    quindi l'attenzione INT8 e SageAttention su CUDA e i kernel Metal, e le
+    build CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

@@ -33,7 +33,7 @@ namespace sd::dgl::models {
         bool build_runners();
         // 1 for v-prediction, 0 for eps, -1 when the probe compute fails.
         int check_v_parameterization_for_sd2(bool is_inpaint);
-        bool set_sage_attention_enabled(bool enabled);
+        bool check_quantized_attention(SDAttentionType type);
         void load_alphas_cumprod();
         int get_diffusion_model_down_factor();
         std::vector<float> process_timesteps(const std::vector<float>& timesteps, const Tensor<float>& init_latent, const Tensor<float>& denoise_mask);
