@@ -2610,10 +2610,11 @@ sincronizzazioni future.
     `-DGGML_NATIVE=OFF`. Ora lo passa anche `docker/Dockerfile.sycl`, e
     ggml si compila per la base AVX2 (`-msse4.2 -mf16c -mfma -mbmi2 -mavx
     -mavx2`, come mostra la configurazione), così l'immagine parte anche
-    sui processori più vecchi di quello della CI. Che a bloccare il
-    compilatore Intel fosse il processore di quella macchina resta
-    un'ipotesi: lo dirà la prossima costruzione dell'immagine, che si fa
-    solo con un push sul `master`.
+    sui processori più vecchi di quello della CI. Nell'esecuzione dopo del
+    `master` (`0542ad9`), ancora con `-march=native`, l'immagine si è
+    costruita in 31 minuti: il blocco dipendeva dalla macchina che era
+    capitata, o è stato un caso isolato. Con `-DGGML_NATIVE=OFF` il codice
+    che il compilatore deve produrre non dipende più da quella macchina.
 29. **La calibrazione dei profili (`--profile calibrate`)** — `--profile auto`
     stima dalla dimensione dei file; `--profile calibrate` misura. Prima
     dell'esecuzione `sd-cli` fa girare la richiesta stessa per qualche passo
