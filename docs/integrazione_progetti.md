@@ -2577,6 +2577,28 @@ sincronizzazioni future.
     sorgenti della libreria che usano l'header precompilato superano anche
     senza di esso il controllo della sintassi di GCC 13.
 
+    Dopo la sincronizzazione fino a `9ee2341` (voce 25) l'immagine container
+    MUSA del `master` non si costruiva più. La tabella dei template DGL
+    incorporati in `sd-server`, che CMake genera da
+    `examples/server/dgl_templates_builtin.h.in` con i 141 file di
+    `dgl-templates/` (circa 480 KB), era un array `constexpr` di
+    `std::string_view` costruiti da letterali: con libstdc++ la lunghezza di
+    un letterale, calcolata a tempo di compilazione, si misura un carattere
+    alla volta, e clang, con cui si costruisce l'immagine MUSA, rinuncia a
+    un'espressione costante dopo circa un milione di passi. GCC ne concede
+    molti di più, le build per Windows e macOS misurano un letterale in un
+    passo solo, e l'immagine si costruisce solo con i push sul `master`. Ora
+    la lunghezza di ogni template viene dal tipo dell'array, e la tabella
+    resta `constexpr` senza contare nulla. Il workflow ha un terzo job, che
+    compila `sd-server` e `sd-cli` con clang e libstdc++, e parte anche quando
+    cambiano solo i modelli `.in`, i template DGL o le ricette del server, che
+    finiscono dentro `sd-server`. Provato qui: con clang 18 e libstdc++ 13
+    l'header di prima dà l'errore della CI e quello nuovo compila, mentre con
+    GCC 13 compilano tutti e due; con la correzione tutti i 279 sorgenti della
+    libreria e degli esempi superano il controllo della sintassi di clang 18;
+    `sd-server` compilato con GCC serve i 141 template uguali byte per byte ai
+    file di `dgl-templates/`; `actionlint` non trova errori nel workflow.
+
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
 con un modello reale (inclusa la memory guard e la discesa di profilo del server
