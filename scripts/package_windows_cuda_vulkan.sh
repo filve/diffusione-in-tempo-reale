@@ -142,10 +142,11 @@ libera.
 Opzioni utili
   --profile auto         sceglie tra max, balanced e lite in base a dimensione
                          del modello, RAM libera e memoria della GPU
-  --attn-type auto|flash|sage|int8|off
+  --attn-type auto|flash|sage|int8|sol|off
                          attenzione: di norma 'auto' (predefinito), il motore
-                         sceglie da solo per ogni modulo; sage e int8 usano i
-                         kernel CUDA nel modello di diffusione
+                         sceglie da solo per ogni modulo; sage, int8 e sol usano
+                         i kernel CUDA nel modello di diffusione (sol dalle
+                         RTX 30 in poi; sulle schede piu' vecchie usa flash)
   --type q8_0            quantizza i pesi al caricamento: occupano poco piu' della
                          meta' di f16
   --memory-guard 90      libera pesi dalla memoria prima che finisca

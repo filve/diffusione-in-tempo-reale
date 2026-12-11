@@ -1908,7 +1908,7 @@ sincronizzazioni future.
     `/sdcpp/v1/models/load` e `/unload`, `/sdcpp/v1/health` e `/resources`.
     `/sdcpp/v1/upscale` e ADetailer lato server non ci sono più, come in
     upstream: si fanno con uno script DGL (per l'upscale
-    `docs/dgl/esrgan/realesrgan-x4plus-anime-6b-upscale.dgl`).
+    `dgl-templates/esrgan/realesrgan-x4plus-anime-6b-upscale.dgl`).
     `/sdapi/v1/interrupt` (upstream, #2349) ferma la generazione A1111 in
     corso attraverso il gettone di annullamento del custode, quindi solo
     quella.
@@ -2327,6 +2327,97 @@ sincronizzazioni future.
     superano il controllo della sintassi. **Non provato**: una GPU reale,
     quindi l'attenzione INT8 e SageAttention su CUDA e i kernel Metal, e le
     build CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
+
+    La sincronizzazione successiva, fino a `9e2415c`, porta quindici commit
+    di upstream dal 9 all'11 dicembre 2026. Il più grande legge in anticipo
+    i pesi di più segmenti del grafo (#2553) e per farlo sposta la residenza
+    dei pesi dal `ModelManager` a `sd::weights::Residency`
+    (`src/weights/residency*.cpp`, con `prefetcher.*` e `prefetch_job.*`):
+    il ciclo che fa posto sul device, `ExecutionEngine::ensure_capacity()`,
+    diventa `Residency::reserve_device_capacity()`, l'interfaccia
+    `DeviceResidencyManager` passa in `src/weights/` e dà la residenza con
+    `residency()`, e le funzioni di memoria dell'auto-fit vanno in
+    `src/weights/memory_budget.{h,cpp}`. La memory guard del fork, che
+    stava nel motore di esecuzione e nel `ModelManager`, è rifatta dentro la
+    residenza, in `src/weights/residency_memory_guard.cpp`, con lo stesso
+    comportamento: `reserve_device_capacity()` libera pesi finché la
+    richiesta ci sta e l'uso è sotto la soglia, e una richiesta che ci sta
+    gira anche quando la soglia resta irraggiungibile, con un avviso e un
+    segnale alla salute dei device; `fits_compute_backend_capacity()` manda
+    a segmenti un grafo oltre la soglia, e sulla CPU decide solo la memory
+    guard, contando i pesi che il grafo deve ancora leggere dal disco; il
+    prefetch resta spento mentre una GPU è oltre la soglia, e sulla CPU i
+    segmenti servono solo con i pesi su disco. I passi di capacità e della
+    memory guard sono virtuali: `test/memory_guard_engine_test.cpp` li
+    simula su una `Residency` vera invece che su un gestore finto, e tre
+    controlli nuovi provano la memory guard vera sulla CPU. Passano nella
+    residenza anche la quota di RAM che la salute dei device lascia ai pesi
+    e il codice `SD_ERROR_OUT_OF_MEMORY` sugli errori di allocazione dei
+    pesi; i controlli del disco escluso restano nel `ModelManager`. Upstream
+    ha spostato le funzioni di memoria dell'auto-fit come erano nel suo
+    `backend_fit`, ma quelle del fork sono diverse (la stessa scheda vista
+    da due backend conta una volta, le GPU integrate vengono per ultime, la
+    salute dei device toglie o riduce un device): `memory_budget.cpp`
+    richiama quelle di `src/core/backend_fit.cpp`, che prende `HostMemory`
+    e `available_host_memory()` da `memory_budget.h`.
+
+    Gli altri commit:
+    - `sd-server` ascolta anche su un socket Unix, dato come percorso che
+      finisce in `.sock` (#2540); nel conflitto `main.cpp` tiene il
+      messaggio del fork quando l'indirizzo non si può usare, il blocco che
+      chiude il server senza cadere quando i suoi thread non partono e la
+      fermata del guardiano all'uscita;
+    - `--attn-type sol`: Sol-Attn di CUDA nel modello di diffusione, dalle
+      schede SM80 in poi, con la flash attention dove non c'è (#2558); il
+      `LEGGIMI.txt` del pacchetto Windows CUDA e Vulkan lo elenca;
+    - i modi di applicazione delle LoRA si chiamano `merge` e `forward`
+      (#2559); `immediately` e `at_runtime` restano come alias deprecati;
+    - Ideogram 4.6 dev (#2565) e FastWan 2.2 TI2V (#2544), gli
+      aggiornamenti piccoli che restano nelle unioni LoRA INT8 immediate
+      (#2557) e i kernel RoPE per Metal (#2552);
+    - script DGL già pronti nell'interfaccia web, presi da `dgl-templates/`,
+      dove passano gli esempi di `docs/dgl/`, script in sottocartelle,
+      moduli e uscite numerate (#2561, #2577); `test/server_guardian_e2e.py`
+      e il richiamo allo script di upscale in questa guida seguono lo
+      spostamento;
+    - CI: zip Linux su ubuntu-24.04 (#2562), licenze nel pacchetto ROCm per
+      Windows (#2569), RPATH portabile nel pacchetto ROCm per Linux
+      (#2570), estensioni Metal su macOS, `ggml.h` in `backend_fit.h` per
+      SYCL.
+
+    Corretti nell'unione: `src/name_conversion.cpp` usa `std::set` senza
+    `#include <set>` (dal commit di Ideogram 4.6), che solo l'header
+    precompilato forniva; `src/api/generation_program.cpp` prende il nuovo
+    nome `sd::MaxVramAssignment`.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi, e le righe toccate dall'unione passano
+    clang-format 18; i dodici programmi di `test/` passano (814 controlli,
+    tre in più per la memory guard vera), e quattro mutazioni della memory
+    guard fanno fallire ognuna da uno a tre controlli di
+    `memory_guard_engine_test`: il primo controllo di
+    `reserve_device_capacity()` che ignora la soglia, nessun avviso quando
+    la soglia resta irraggiungibile, la RAM sotto pressione che sospende il
+    prefetch e la CPU che sceglie i segmenti senza la memory guard. Con il
+    modello sintetico passano i cinque test e2e (46, 70, 91, 161 e 19
+    controlli) e il test del pacchetto Windows (23); il catalogo dei
+    built-in DGL è aggiornato, e senza l'header precompilato tutti i 244
+    sorgenti della libreria superano il controllo della sintassi. Prove a
+    mano: sulla CPU, con 3,3 GiB di RAM tenuti da un altro processo e
+    `--memory-guard 60`, la UNet gira in 22 segmenti con lo stesso picco di
+    prima (12,65 MB), e le immagini sono identiche pixel per pixel a quelle
+    senza memory guard e a quelle della build della sincronizzazione 8;
+    alternate due volte nelle stesse condizioni, la build nuova e quella di
+    prima di questa sincronizzazione (`8392c06`) danno le stesse immagini
+    negli stessi tempi (circa 8 s di campionamento con la memory guard, 7 s
+    senza);
+    `sd-server` su un socket Unix risponde a `/sdcpp/v1/health` e toglie il
+    socket quando si ferma, e con un percorso inutilizzabile esce con il
+    messaggio del fork; `sd-cli` genera con `--attn-type sol` (sulla CPU
+    usa flash), `--memory-guard 90` e `--lora-apply-mode merge`. **Non
+    provato**: una GPU reale (la memory guard su GPU insieme alla lettura in
+    anticipo di più segmenti, Sol-Attn), e le build CUDA, ROCm, Windows e
+    macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

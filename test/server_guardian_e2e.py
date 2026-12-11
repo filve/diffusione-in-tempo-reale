@@ -423,7 +423,7 @@ def run_cli_option(args):
     """--device-health in sd-cli, in the DGL mode that checks a script without loading a model: a value against the
     rules stops the program at start, and a valid one is applied and named in the log."""
     here = os.path.dirname(os.path.abspath(__file__))
-    script = os.path.join(here, "..", "docs", "dgl", "sd", "sd1-5-txt2img.dgl")
+    script = os.path.join(here, "..", "dgl-templates", "sd", "sd1-5-txt2img.dgl")
     command = [args.cli, "-M", "dgl", "--script", script, "--check", "--device-health"]
     wrong = subprocess.run(command + ["levels=0"], capture_output=True, text=True, timeout=120)
     check(wrong.returncode == 1 and "--device-health: levels=0" in wrong.stdout + wrong.stderr,
