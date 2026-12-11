@@ -716,6 +716,10 @@ A device that fails (a driver error, a GPU that is reset or removed) is not a me
 CPU: the server tries the same device once more, then each other GPU the engine lists (graphics cards before integrated
 GPUs), and only then the CPU. See [Device failures](api.md#device-failures).
 
+* `--profile calibrate` measures, at start, the profiles that suit the machine on the default request of the server
+  (`-W`, `-H`, `--steps`... given at start) and starts the ladder at the fastest one that stays under the memory limit;
+  the measurements are saved and the next start uses them (see
+  [performance.md](../../docs/guides/performance.md#measure-instead-of-estimate---profile-calibrate))
 * `--degradation-cooldown <seconds>` sets how long the server waits before climbing back (default `300`; `0` = stay
   on the lighter profile until the next restart)
 * `--disable-degradation` turns this off: a request that runs out of memory is answered with the error at once

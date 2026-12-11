@@ -581,10 +581,18 @@ ArgOptions SDContextParams::get_options() {
          &max_vram},
         {"",
          "--profile",
-         "resource profile: max (engine defaults), balanced (memory guard at 90), lite (also tiled VAE, unbatched CFG, guard at 85 and every GPU of the backend; the compute stays on the GPUs) "
-         "or auto (picks one from the model size, the free RAM and the free GPU memory). Options given explicitly on the command line always win",
+         "resource profile: max (engine defaults), balanced (memory guard at 90), lite (also tiled VAE, unbatched CFG, guard at 85 and every GPU of the backend; the compute stays on the GPUs), "
+         "auto (picks one from the model size, the free RAM and the free GPU memory) or calibrate (runs the request for a few steps with the profiles that suit the machine, "
+         "keeps the fastest that stays under --memory-guard or 90% of the GPU memory and of the RAM, and saves the measurements for the next run with the same machine, model and request). "
+         "Options given explicitly on the command line always win",
          0,
          &profile},
+        {"",
+         "--calibration-file",
+         "file of the measurements of --profile calibrate (default: calibration.json in the cache folder of the user: %LOCALAPPDATA%\\stable-diffusion.cpp on Windows, "
+         "~/Library/Caches/stable-diffusion.cpp on macOS, $XDG_CACHE_HOME/stable-diffusion.cpp or ~/.cache/stable-diffusion.cpp elsewhere)",
+         0,
+         &calibration_file},
         {"",
          "--max-ram",
          "optional host memory budget in GiB for managed weight buffers. 0 disables the explicit limit",
@@ -619,6 +627,10 @@ ArgOptions SDContextParams::get_options() {
          "--disable-backend-fallback",
          "fail instead of falling back to the cpu backend when the requested backend is unavailable (defaults to false)",
          true, &disable_backend_fallback},
+        {"",
+         "--recalibrate",
+         "with --profile calibrate, measure again even when the measurements of this machine, model and request are saved",
+         true, &recalibrate},
         {"",
          "--disable-prefetch",
          "disable asynchronous weight prefetch (defaults to false)",
