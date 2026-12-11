@@ -184,6 +184,10 @@ namespace sd_profile {
         return resources;
     }
 
+    int64_t memory_needed(int64_t model_bytes) {
+        return model_bytes + GiB + model_bytes / 5;
+    }
+
     Level choose(const Resources& resources, std::string* reason) {
         auto explain = [&](const std::string& text) {
             if (reason != nullptr) {
@@ -199,8 +203,8 @@ namespace sd_profile {
             return Level::MAX;
         }
 
-        const int64_t reserve = GiB + resources.model_bytes / 5;
-        const int64_t need    = resources.model_bytes + reserve;
+        const int64_t need    = memory_needed(resources.model_bytes);
+        const int64_t reserve = need - resources.model_bytes;
         const int64_t ram     = std::max<int64_t>(resources.ram_available, 0);
         const int64_t fast    = resources.gpu_free > 0 ? resources.gpu_free : ram;
 
@@ -265,13 +269,21 @@ namespace sd_profile {
 
     bool apply_from_options(SDContextParams& ctx, SDGenerationParams& gen, Level& applied) {
         applied = Level::MAX;
+        if (ctx.recalibrate && ctx.profile != "calibrate") {
+            LOG_ERROR("error: --recalibrate goes with --profile calibrate");
+            return false;
+        }
         if (ctx.profile.empty()) {
+            return true;
+        }
+        if (ctx.profile == "calibrate") {
+            LOG_INFO("profile calibrate: the profiles that suit this machine are measured before the run");
             return true;
         }
         Level level    = Level::MAX;
         bool automatic = false;
         if (!parse(ctx.profile, level, automatic)) {
-            LOG_ERROR("error: --profile must be one of max, balanced, lite, auto (got '%s')", ctx.profile.c_str());
+            LOG_ERROR("error: --profile must be one of max, balanced, lite, auto, calibrate (got '%s')", ctx.profile.c_str());
             return false;
         }
         if (automatic) {

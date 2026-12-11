@@ -53,6 +53,9 @@ namespace sd_profile {
     // Reads the sizes of the model files and the memory of the machine. Reads no model data.
     Resources probe(const SDContextParams& ctx);
 
+    // The weights and the working memory of a run: the model, 1 GiB and a fifth of the model.
+    int64_t memory_needed(int64_t model_bytes);
+
     // Picks MAX, BALANCED or LITE: MAX when the weights and the working memory fit with room to
     // spare in the memory where the compute happens, BALANCED when they fit, LITE otherwise.
     Level choose(const Resources& resources, std::string* reason = nullptr);
@@ -62,7 +65,8 @@ namespace sd_profile {
     void apply(Level level, SDContextParams& ctx, SDGenerationParams& gen, bool respect_explicit);
 
     // Resolves --profile (when present) and applies it. Returns false after logging an error when the
-    // name is not valid. applied receives the level in effect (MAX without --profile).
+    // name is not valid. applied receives the level in effect (MAX without --profile). calibrate applies
+    // nothing here: the calibration (calibration.h) runs once the request is complete.
     bool apply_from_options(SDContextParams& ctx, SDGenerationParams& gen, Level& applied);
 
 }  // namespace sd_profile

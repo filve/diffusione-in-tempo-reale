@@ -80,6 +80,7 @@ run model_loader_latency_test "c++ $FL test/model_loader_latency_test.cpp $LIBS 
 run pe_imports_test "c++ -std=c++17 -g -fsanitize=address,undefined -Isrc test/pe_imports_test.cpp src/core/pe_imports.cpp -o $T/pe_imports_test"
 run file_handle_pool_test "c++ -std=c++17 -g -fsanitize=address,undefined -Isrc -Iinclude -I$G -pthread test/file_handle_pool_test.cpp src/model_io/file_handle_pool.cpp -o $T/file_handle_pool_test"
 run profile_test "c++ -std=c++17 -O1 -Iexamples -Iinclude -Ithirdparty -Isrc test/profile_test.cpp $EX $LIBS -o $T/profile_test"
+run calibration_test "c++ -std=c++17 -O1 -Iexamples -Iinclude -Ithirdparty -Isrc test/calibration_test.cpp examples/common/calibration.cpp $EX $LIBS -o $T/calibration_test"
 run server_recovery_test "c++ -std=c++17 -O1 -Iexamples -Iexamples/server -Iinclude -Ithirdparty -Isrc test/server_recovery_test.cpp examples/server/recovery.cpp $EX $LIBS -o $T/server_recovery_test"
 run api_robustness "c++ -std=c++17 -g -fsanitize=address,undefined -Iinclude test/api_robustness.cpp $LIBS -o $T/api_robustness"
 run memory_guard_engine_test "c++ $FL test/memory_guard_engine_test.cpp $LIBS -o $T/memory_guard_engine_test"

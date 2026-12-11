@@ -129,8 +129,10 @@ machine has a device other than the CPU; without one everything already runs on 
 
 Steps that would load the same configuration as the previous one are skipped, so the ladder is shorter when
 the server was started with some of these options already. The profile the server was started with
-(`--profile`, default `max`) is the top of the ladder. From `lite` on, the VAE is decoded in tiles whatever the
-request asked.
+(`--profile`, default `max`) is the top of the ladder; with `--profile calibrate` it is the profile the calibration
+chose at start, measured on the default request of the server (see
+[performance.md](../../docs/guides/performance.md#measure-instead-of-estimate---profile-calibrate)). From `lite` on,
+the VAE is decoded in tiles whatever the request asked.
 
 A request served after a step-down is a normal `200`. When even the lightest profile does not fit, the request
 fails with the `503` above, and the server stays up, on the lightest profile that could load the model.
@@ -1294,7 +1296,7 @@ Example response:
 | `status` | `string` | `ok`, `degraded` (running on a lighter profile than the one it was started with, or on another device than the first one), `recovering` (the model is being loaded), `unavailable` (no usable model at the moment), `no_model` (no model is loaded: the server was started without one, or it was unloaded), or `halted` (the guardian has stopped all work; `guardian` says why) |
 | `model_loaded` | `boolean` | |
 | `profile` | `string \| null` | Profile in use: `max`, `balanced`, `lite`, `lite-disk`, `lite-hybrid` or `lite-cpu`; `null` without a model |
-| `base_profile` | `string` | Profile the server was started with |
+| `base_profile` | `string` | Profile the server was started with; with `--profile calibrate`, the one the calibration chose (a `+offload` profile shows as its level) |
 | `device` | `string \| null` | Where the model computes: `auto` when the engine chooses the device, the value of `--backend` or the device a device switch named, `cpu` at `lite-cpu`; `null` without a model |
 | `cpu_modules` | `array \| null` | The modules the CPU computes next to the GPUs: `text_encoder`, `vae`, `controlnet` (from the profile or from `--clip-on-cpu`, `--vae-on-cpu`, `--control-net-cpu`), or `["all"]` at `lite-cpu`. Empty when the GPUs do all the work; `null` without a model |
 | `fallback_devices` | `array` | The devices the server tries, in this order, when the device fails, before it takes the CPU. Empty without a device other than the CPU, with `--disable-degradation`, with `--backend cpu` and with a placement written in `--backend` |

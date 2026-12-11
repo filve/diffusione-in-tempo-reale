@@ -19,6 +19,9 @@ on:
         "**/*.hpp",
         "**/*.c",
         "**/*.cpp",
+        "**/*.in",
+        "dgl-templates/**",
+        "examples/server/recipes/**",
         "ggml",
         "test/**",
         "scripts/diagnostica_termica/**",
@@ -34,6 +37,9 @@ on:
         "**/*.hpp",
         "**/*.c",
         "**/*.cpp",
+        "**/*.in",
+        "dgl-templates/**",
+        "examples/server/recipes/**",
         "ggml",
         "test/**",
         "scripts/diagnostica_termica/**",
@@ -83,6 +89,9 @@ jobs:
       - name: Guardian example for independent agents
         run: python3 test/agenti_guardiano_test.py --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
 
+      - name: Calibration of the profiles
+        run: python3 test/calibration_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
+
       - name: termico.py
         run: python3 test/termico_test.py
 
@@ -122,3 +131,27 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSD_BUILD_PCH=OFF -DSD_BUILD_EXAMPLES=OFF
           cmake --build build --target stable-diffusion
+
+  # The MUSA container image builds with clang and libstdc++, and only on pushes to master. That pair gives up on a
+  # constant expression much sooner than the compilers and standard libraries of the other builds, so code that
+  # builds everywhere else (the table of built-in DGL templates was one) breaks that image only after the merge; this
+  # job finds it in the pull request.
+  server-with-clang:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang ninja-build
+
+      - name: Build sd-server and sd-cli with clang
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DSD_BUILD_EXAMPLES=ON -DSD_SERVER_BUILD_FRONTEND=OFF
+          cmake --build build --target sd-server sd-cli

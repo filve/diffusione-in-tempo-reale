@@ -1,11 +1,13 @@
 set(TARGET sd-cli)
 
 add_executable(${TARGET}
+    ../common/calibration.cpp
     ../common/common.cpp
     ../common/dgl_model_sources.cpp
     ../common/log.cpp
     ../common/media_io.cpp
     ../common/profile.cpp
+    calibrate.cpp
     main.cpp
     dgl.cpp
     dgl_args.cpp

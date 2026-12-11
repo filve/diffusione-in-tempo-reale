@@ -286,6 +286,7 @@ memory footprint:
 | `balanced` | `--memory-guard 90` |
 | `lite` | `--memory-guard 85`, `--vae-tiling`, `--batched-cfg off`, and `--multi-gpu on` when `--multi-gpu` is not set or is `auto` (an explicit `off` is kept; with one GPU it changes nothing) |
 | `auto` | one of the three above, chosen from the machine (below) |
+| `calibrate` | the profile that runs fastest on this machine within the memory limit, measured on the request itself ([below](#measure-instead-of-estimate---profile-calibrate)) |
 
 An option given on the command line always wins over the profile: with
 `--profile lite --memory-guard 70` the guard is 70, and `--memory-guard 0` keeps
@@ -319,6 +320,81 @@ With no GPU the line says `no GPU memory reported` and the available RAM decides
 The estimate comes from the file sizes (it does not read the models) and does not
 account for `--type` conversions at load time. When the sizes or the memory are
 unknown, `auto` leaves the defaults alone. The thresholds are heuristics.
+
+### Measure instead of estimate (`--profile calibrate`)
+
+`auto` estimates from the file sizes. `calibrate` measures: before the run, it
+runs the request itself for a few steps with each profile that suits the machine,
+and keeps the fastest one whose memory peak stays under the limit. The limit is
+`--memory-guard` when it is given and 90% otherwise, for the memory of each
+discrete GPU and for the RAM. The peaks are read ten times a second during each
+trial and include the memory of the other programs, so a calibration made while
+another application is open leaves room for it.
+
+The profiles tried follow the same estimate as `auto`:
+
+| Estimate | Profiles tried |
+|---|---|
+| fits with a quarter to spare | `max` |
+| fits on the GPU with little margin | `balanced`, `lite` |
+| too big for the GPU, fits in RAM | `balanced`, `lite`, `lite+offload` (`lite` with the weights waiting in RAM, `--offload-to-cpu`), `lite-hybrid` |
+| too big for the GPU and the RAM | `lite`, `lite+offload`, `lite-hybrid`, `lite-disk` |
+| no GPU | `max`; or `balanced` and `lite`; or `lite` and `lite-disk` |
+
+When none of them stays under the limit (or they run out of memory), the lighter
+levels of the [server ladder](#more-levels-for-the-server) are tried one at a time
+down to `lite-cpu`, at most six trials in all; without a GPU the ladder stops at
+`lite-disk`. Options given on the command line win, as with every profile, and a
+profile they make identical to one already tried is skipped.
+
+A trial is the request as given (the same size, frames, images and LoRAs) with one
+image and at most 4 steps; a request of 4 steps or fewer runs whole. The model files
+are read once beforehand when they fit in half of the available RAM, so that every
+trial finds them in the cache of the system and none is slowed by the disk alone.
+The time of the whole request is the time of the trial plus the missing steps at the
+median pace of the trial, leaving out the first step of each pass, which pays for
+the warm-up; a profile up to 3% slower wins when its memory peak is lower. A trial
+that has already taken longer than the whole request takes with the fastest profile
+so far is stopped, since it can no longer win. A failure that no profile gets around
+(a model file that cannot be read, an invalid option) ends the calibration with that
+error.
+
+The log shows every trial and the choice. With the synthetic SD 1.5 of the tests on
+a 2-core CPU, 64x64 and 20 steps:
+
+```
+calibration: reading the model files once (2.0 GiB), so that every trial finds them in the cache of the system
+calibration: trial 1, profile max, 4 steps
+  max              10.2 s for 4 steps, 1.58 s a step, RAM 29% -> about 36 s for 20 steps
+calibration: max, the fastest profile that stays under 90% of the memory
+```
+
+(the run itself then took 36.4 s). The measurements are saved in `calibration.json`
+in the cache folder of the user (`%LOCALAPPDATA%\stable-diffusion.cpp` on Windows,
+`~/Library/Caches/stable-diffusion.cpp` on macOS, `$XDG_CACHE_HOME/stable-diffusion.cpp`
+or `~/.cache/stable-diffusion.cpp` elsewhere), or in the file given with
+`--calibration-file`. The next run uses them without trials as long as the build of
+the engine, the devices and their total memory, the total RAM, the model files (path,
+size and modification time), the shape of the request (mode, size, frames, images,
+LoRAs, guidance) and the context options stay the same. The number of steps and the
+limit are not part of that: the choice is made again from the saved figures, so the
+same measurements serve a request of 20 steps and one of 30. `--recalibrate` measures
+again; it is worth doing after closing or opening an application that holds much
+memory. When a run of `sd-cli` that followed a calibration runs out of memory, or a
+backend fails, the measurements of that request are forgotten and the next run
+measures again. The file keeps the 32 most recent requests.
+
+`sd-cli` calibrates `img_gen` and `vid_gen` runs; in the other modes `calibrate` acts
+as `auto`. `sd-server` calibrates at start on its default request: the generation
+options of its command line (`-W`, `-H`, `--steps`, ...) with the defaults of the model
+for the rest. The chosen profile becomes the top of the ladder below, so a request much
+larger than the default one relies on the server stepping down; `GET /sdcpp/v1/health`
+reports it as `base_profile` (a `+offload` profile shows as its level). Without a
+model given at start there is nothing to measure and the server starts with the
+defaults of the engine.
+
+A calibration costs a few short runs, each loading the model: on a machine where the
+model does not fit, about four trials.
 
 ### More levels for the server
 

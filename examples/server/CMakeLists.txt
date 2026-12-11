@@ -63,6 +63,7 @@ else()
 endif()
 
 add_executable(${TARGET}
+    ../common/calibration.cpp
     ../common/common.cpp
     ../common/dgl_model_sources.cpp
     ../common/log.cpp
@@ -72,6 +73,7 @@ add_executable(${TARGET}
     server_access.cpp
     runtime.cpp
     recovery.cpp
+    startup_calibration.cpp
     guardian.cpp
     model_catalog.cpp
     routes_models.cpp
@@ -116,7 +118,7 @@ foreach(TEMPLATE_ID IN LISTS BUILTIN_DGL_TEMPLATE_FILES)
     set(TEMPLATE_FILE "${DGL_TEMPLATES_DIR}/${TEMPLATE_ID}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TEMPLATE_FILE}")
     file(READ "${TEMPLATE_FILE}" TEMPLATE_SOURCE)
-    string(APPEND SD_BUILTIN_DGL_TEMPLATES "    {\"${TEMPLATE_ID}\", R\"SD_DGL_TEMPLATE(${TEMPLATE_SOURCE})SD_DGL_TEMPLATE\"},\n")
+    string(APPEND SD_BUILTIN_DGL_TEMPLATES "    {\"${TEMPLATE_ID}\", builtin_dgl_text(R\"SD_DGL_TEMPLATE(${TEMPLATE_SOURCE})SD_DGL_TEMPLATE\")},\n")
 endforeach()
 configure_file(dgl_templates_builtin.h.in "${CMAKE_CURRENT_BINARY_DIR}/dgl_templates_builtin.h" @ONLY)
 target_include_directories(${TARGET} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

@@ -18,6 +18,7 @@
 // #include "preprocessing.hpp"
 #include "stable-diffusion.h"
 
+#include "calibrate.h"
 #include "common/common.h"
 #include "common/media_io.h"
 #include "common/profile.h"
@@ -328,6 +329,12 @@ void parse_args(int argc, const char** argv, SDCliParams& cli_params, SDContextP
     }
 
     sd_profile::Level profile_level = sd_profile::Level::MAX;
+    if (valid && ctx_params.profile == "calibrate" && cli_params.mode != IMG_GEN && cli_params.mode != VID_GEN &&
+        cli_params.mode != METADATA) {
+        LOG_INFO("profile calibrate measures img_gen and vid_gen runs; %s uses profile auto", modes_str[cli_params.mode]);
+        ctx_params.profile     = "auto";
+        ctx_params.recalibrate = false;
+    }
     if (valid && cli_params.mode != METADATA) {
         valid = sd_profile::apply_from_options(ctx_params, gen_params, profile_level);
     }
@@ -762,6 +769,9 @@ int main(int argc, const char* argv[]) {
     // A single generation run needs no component cache; each model is released after its last use.
     if (cli_params.mode == VID_GEN || (cli_params.mode == IMG_GEN && gen_params.batch_count.value_or(1) <= 1))
         ctx_params.run_once = true;
+    CliCalibration calibration;
+    if (!calibrate_cli_request(cli_params.mode, ctx_params, gen_params, reference_video_inputs, calibration))
+        return 1;
     SDOptPtr sd_ctx_params = ctx_params.to_context_opt();
 
     SDImageVec results;
@@ -778,6 +788,7 @@ int main(int argc, const char* argv[]) {
         if (sd_ctx == nullptr) {
             log_callback.flush();
             const std::string reason = last_error_text();
+            forget_failed_calibration(calibration);
             LOG_ERROR("sd_ctx_create failed%s%s", reason.empty() ? "" : " (", reason.empty() ? "" : (reason + ")").c_str());
             return 1;
         }
@@ -842,6 +853,7 @@ int main(int argc, const char* argv[]) {
         if (!results) {
             log_callback.flush();
             const std::string reason = last_error_text();
+            forget_failed_calibration(calibration);
             LOG_ERROR("generate failed%s%s", reason.empty() ? "" : " (", reason.empty() ? "" : (reason + ")").c_str());
             return 1;
         }
