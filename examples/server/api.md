@@ -238,9 +238,13 @@ then: a watcher that stops reporting does not keep the server halted.
 ## Model management
 
 All three API families share the server's execution context and its component
-cache. The command-line model supplies the initial configuration. Native image
-and video jobs can select a recipe and component files in the request. Video
-requests with an explicit recipe require that recipe to declare
+cache. The command-line model supplies the initial configuration. When `--model`
+or `--diffusion-model` is set, the server probes the model family before
+listening and exits with an error if the probe fails. Model components are
+loaded on demand.
+
+Native image and video jobs can select a recipe and component files in the
+request. Video requests with an explicit recipe require that recipe to declare
 `defaults.video_frames`. The worker probes the selected model family and checks
 that it supports the requested mode before applying the selection. A probe or
 mode check failure is reported on the job and preserves the current model.
@@ -2281,6 +2285,19 @@ entry in `files` has `root` (`input` or `assets`), a slash-separated `path`, and
 `kind` (`image`, `video`, or `audio`). The endpoint returns `403` when media
 view is disabled.
 
+### Read a DGL source from media
+
+`POST /sdcpp/v1/media/metadata` accepts a raw image or video with
+`Content-Type: application/octet-stream`.
+`GET /sdcpp/v1/media/metadata?root=output&path=result.png` applies the same
+inspection to a file accessible through media view. Both are limited to
+256 MiB.
+
+Both requests read the embedded script without parsing or running it. A
+detected script returns `{ "status": "found", "source": "..." }`. The other
+statuses are `missing`, `unsupported`, and `invalid`. Malformed media
+containers return HTTP 422.
+
 ## DGL editor API
 
 These endpoints follow the server's access rules and `--listen-ip`. The server
@@ -2380,6 +2397,8 @@ The name of a root media dict is `result`.
 The script encodes media once. After execution releases the generation lock,
 the server converts returned bytes to Base64 once, before publishing
 `completed`. Polling returns the stored metadata and inline Base64 media.
+An image or video with embedded DGL source also includes
+`dgl: { source }` on its media item.
 
 Inline media share a 64 MiB raw-byte budget per job. An item that exceeds the
 remaining budget has no `b64_json`; it instead contains

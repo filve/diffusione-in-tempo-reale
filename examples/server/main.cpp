@@ -6,6 +6,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -367,6 +368,14 @@ int main(int argc, const char** argv) {
                                                      : ctx_params.diffusion_model_path.c_str(),
                       sd_error_code_name(failure.code),
                       failure.message.c_str());
+            return 1;
+        }
+        bool unknown_model = false;
+        keeper.try_with_context([&unknown_model](sd_ctx_t* ctx) {
+            unknown_model = std::string_view(sd_get_model_version_name(ctx)) == "Unknown";
+        });
+        if (unknown_model) {
+            LOG_ERROR("Startup model validation failed: %s", sd_get_last_error());
             return 1;
         }
         if (svr_params.disable_degradation) {
