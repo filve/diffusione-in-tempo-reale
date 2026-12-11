@@ -1,18 +1,21 @@
-// Test of the memory guard inside the execution engine (src/core/execution_engine.cpp): ensure_capacity frees
-// weight blocks until a request both fits and keeps the usage under the guard threshold, and still runs a request
-// that fits when the threshold cannot be reached. The residency manager is a scripted fake, so no model is needed.
+// Test of the memory guard inside weight residency (src/weights/residency_capacity.cpp and
+// src/weights/residency_memory_guard.cpp): a reservation frees weight blocks until the request both fits and keeps
+// the usage under the guard threshold, and still runs a request that fits when the threshold cannot be reached. The
+// capacity steps of the reservation are scripted, and so is the guard except in the last checks, which run the real
+// one on the CPU: no model or GPU is needed.
 // Build (from the repository root, after building the static library into build/):
 //   c++ -std=c++17 -DGGML_MAX_NAME=160 -Isrc -Isrc/core -Iinclude -Ithirdparty -Iggml/include \
 //       test/memory_guard_engine_test.cpp build/libstable-diffusion.a build/ggml/src/libggml.a \
 //       build/ggml/src/libggml-cpu.a build/ggml/src/libggml-base.a -ldl -lm -fopenmp -pthread \
 //       -o memory_guard_engine_test
 // Run: ./memory_guard_engine_test ; exit code 0 = all checks passed.
+#include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <vector>
 
-#include "core/execution_engine.h"
-#include "device_residency_manager.h"
 #include "ggml-cpu.h"
+#include "weights/residency.h"
 
 static int failures = 0;
 
@@ -21,38 +24,23 @@ static void check(bool condition, const char* what) {
     failures += condition ? 0 : 1;
 }
 
-// Every eviction frees one block. The capacity fits once fits_after blocks are gone and the guard is satisfied
-// once guard_after blocks are gone (never when guard_after is negative). Until the capacity fits, the request
-// misses the device estimate, and the budget too when over_budget is set.
-struct ScriptedManager : DeviceResidencyManager {
-    int blocks            = 4;
-    int evicted           = 0;
-    int fits_after        = 0;
-    int guard_after       = 0;
-    bool over_budget      = false;
-    int unreachable_calls = 0;
+static std::unique_ptr<sd::weights::LoraMerge> no_lora_merge() {
+    return nullptr;
+}
 
-    bool segmented_compute_enabled() const override { return true; }
-    bool prefetch_enabled() const override { return false; }
-    void register_runtime_owner(uintptr_t) override {}
-    void remove_runtime_owner(uintptr_t) override {}
-    bool fits_compute_backend_capacity(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&, DeviceMemoryCheck) const override {
-        return true;
-    }
-    bool assign_compute_backend(const std::vector<ggml_tensor*>&, ggml_backend_t) override { return true; }
-    sd::AllocStatus prepare_params_status(const std::vector<ggml_tensor*>&, uintptr_t) override { return sd::AllocStatus::Success; }
-    void release_compute_backend_params(const std::vector<ggml_tensor*>&) override {}
-    void evict_compute_backend_params(const std::vector<ggml_tensor*>&) override {}
-    WeightResidencyInfo inspect_compute_backend_params(const std::vector<ggml_tensor*>&) const override { return {}; }
-    void update_runtime_residency(uintptr_t, ggml_backend_t, size_t) override {}
-    sd::AllocStatus reserve_compute_backend_capacity(const DeviceMemoryRequest& request,
-                                                     const std::vector<ggml_tensor*>& required_params,
-                                                     const std::vector<std::vector<ggml_tensor*>>& preferred_eviction_order,
-                                                     const std::vector<ggml_tensor*>& protected_params,
-                                                     std::string* device_memory_error) override {
-        return execution_engine()->ensure_capacity(*this, request, required_params, preferred_eviction_order, protected_params,
-                                                   device_memory_error);
-    }
+// Every eviction frees one block. The capacity fits once fits_after blocks are gone; until then the request misses
+// the device estimate, and the budget too when over_budget is set.
+class ScriptedCapacity : public sd::weights::Residency {
+public:
+    int blocks       = 4;
+    int evicted      = 0;
+    int fits_after   = 0;
+    bool over_budget = false;
+
+    ScriptedCapacity()
+        : Residency(no_lora_merge) {}
+
+private:
     DeviceMemoryCapacity inspect_compute_backend_capacity(const DeviceMemoryRequest&,
                                                           const std::vector<ggml_tensor*>&,
                                                           DeviceMemoryCheck,
@@ -83,24 +71,35 @@ struct ScriptedManager : DeviceResidencyManager {
         ++evicted;
         return true;
     }
-    bool memory_guard_ok(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&) override {
+};
+
+// The guard is satisfied once guard_after blocks are gone, and never when guard_after is negative.
+class ScriptedGuard : public ScriptedCapacity {
+public:
+    int guard_after       = 0;
+    int unreachable_calls = 0;
+
+private:
+    bool memory_guard_ok(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&) const override {
         return guard_after >= 0 && evicted >= guard_after;
     }
+    void memory_guard_observe(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&) override {}
     void memory_guard_unreachable(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&) override {
         ++unreachable_calls;
     }
-    WeightPrefetchResult prepare_prefetch_params(uintptr_t, const WeightResidencyInfo&, PrefetchBuffer*) override {
-        return WeightPrefetchResult::Unsupported;
-    }
-    void activate_prefetched_params(uintptr_t) override {}
-    void clear_prefetched_params(uintptr_t) override {}
 };
 
-static bool run(ScriptedManager& manager, ggml_backend_t backend) {
+static DeviceMemoryRequest request_on(ggml_backend_t backend, size_t pending_bytes = 0) {
     DeviceMemoryRequest request;
-    request.compute_backend = backend;
-    request.owner_id        = 1;
-    return manager.ensure_compute_backend_capacity(request, {}, {}, {}, nullptr);
+    request.compute_backend          = backend;
+    request.owner_id                 = 1;
+    request.pending_allocation_bytes = pending_bytes;
+    return request;
+}
+
+static bool run(sd::weights::Residency& residency, ggml_backend_t backend, size_t pending_bytes = 0) {
+    return residency.reserve_compute_backend_capacity(request_on(backend, pending_bytes), {}, {}, {}, nullptr) ==
+           sd::AllocStatus::Success;
 }
 
 int main() {
@@ -110,47 +109,66 @@ int main() {
         return 1;
     }
     {
-        ScriptedManager manager;
-        const bool ok = run(manager, backend);
-        check(ok && manager.evicted == 0 && manager.unreachable_calls == 0,
+        ScriptedGuard residency;
+        const bool ok = run(residency, backend);
+        check(ok && residency.evicted == 0 && residency.unreachable_calls == 0,
               "a request that fits under the guard threshold frees nothing");
     }
     {
-        ScriptedManager manager;
-        manager.guard_after = 2;
-        const bool ok       = run(manager, backend);
-        check(ok && manager.evicted == 2 && manager.unreachable_calls == 0,
+        ScriptedGuard residency;
+        residency.guard_after = 2;
+        const bool ok         = run(residency, backend);
+        check(ok && residency.evicted == 2 && residency.unreachable_calls == 0,
               "above the guard threshold, blocks are freed until the usage is under it");
     }
     {
-        ScriptedManager manager;
-        manager.fits_after  = 1;
-        manager.guard_after = 3;
-        const bool ok       = run(manager, backend);
-        check(ok && manager.evicted == 3 && manager.unreachable_calls == 0,
+        ScriptedGuard residency;
+        residency.fits_after  = 1;
+        residency.guard_after = 3;
+        const bool ok         = run(residency, backend);
+        check(ok && residency.evicted == 3 && residency.unreachable_calls == 0,
               "freeing goes on after the request fits, until the guard is satisfied too");
     }
     {
-        ScriptedManager manager;
-        manager.guard_after = -1;
-        const bool ok       = run(manager, backend);
-        check(ok && manager.evicted == manager.blocks && manager.unreachable_calls == 1,
+        ScriptedGuard residency;
+        residency.guard_after = -1;
+        const bool ok         = run(residency, backend);
+        check(ok && residency.evicted == residency.blocks && residency.unreachable_calls == 1,
               "when the guard target is out of reach, a request that fits still runs and the guard is told once");
     }
     {
-        ScriptedManager manager;
-        manager.fits_after  = 99;
-        manager.over_budget = true;
-        const bool ok       = run(manager, backend);
-        check(!ok && manager.unreachable_calls == 0,
+        ScriptedGuard residency;
+        residency.fits_after  = 99;
+        residency.over_budget = true;
+        const bool ok         = run(residency, backend);
+        check(!ok && residency.unreachable_calls == 0,
               "a request over the budget fails as before, without a guard warning");
     }
     {
-        ScriptedManager manager;
-        manager.fits_after = 99;
-        const bool ok      = run(manager, backend);
-        check(ok && manager.evicted == manager.blocks && manager.unreachable_calls == 0,
+        ScriptedGuard residency;
+        residency.fits_after = 99;
+        const bool ok        = run(residency, backend);
+        check(ok && residency.evicted == residency.blocks && residency.unreachable_calls == 0,
               "a request short only of the device estimate goes on to the allocation, without a guard warning");
+    }
+    // The real guard on the CPU, where system RAM stands in for device memory. A pending allocation as large as the
+    // address space keeps the usage over any threshold.
+    {
+        sd::weights::Residency residency(no_lora_merge);
+        check(residency.fits_compute_backend_capacity(request_on(backend, SIZE_MAX), {}, DeviceMemoryCheck::Inspect) &&
+                  !residency.segmenting_can_save_memory({}, backend),
+              "without a guard threshold the CPU runs a graph whole");
+        residency.set_memory_guard_percent(90);
+        check(!residency.fits_compute_backend_capacity(request_on(backend, SIZE_MAX), {}, DeviceMemoryCheck::Inspect),
+              "a CPU request over the guard threshold runs in segments");
+    }
+    {
+        ScriptedCapacity residency;
+        residency.set_memory_guard_percent(90);
+        const bool ok = run(residency, backend, SIZE_MAX);
+        check(ok && residency.evicted == residency.blocks && !residency.prefetch_suspended_by_memory_guard(),
+              "over the threshold on the CPU, every block is freed, a request that fits still runs, and RAM pressure "
+              "does not suspend prefetch");
     }
     ggml_backend_free(backend);
     std::printf("\n%s (%d failures)\n", failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED", failures);

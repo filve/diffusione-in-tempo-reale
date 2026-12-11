@@ -9,19 +9,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <map>
 #include <utility>
 #include <vector>
-
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <mach/mach.h>
-#endif
 
 #include "core/ggml_extend_backend.h"
 #include "core/util.h"
@@ -245,7 +235,7 @@ namespace sd::backend_fit {
         }
     }
 
-    static std::vector<Device> enumerate_gpu_devices(const sd::ggml_graph_cut::MaxVramAssignment& budgets,
+    static std::vector<Device> enumerate_gpu_devices(const sd::MaxVramAssignment& budgets,
                                                      bool include_other_devices,
                                                      const AvailableVRAM& available_vram) {
         std::vector<Device> out;
@@ -292,43 +282,6 @@ namespace sd::backend_fit {
         apply_device_health(out);
         mark_shadowed_devices(out);
         return out;
-    }
-
-    int64_t HostMemory::available_bytes() const {
-        if (physical_bytes < 0)
-            return commit_bytes;
-        return commit_bytes < 0 ? physical_bytes : std::min(physical_bytes, commit_bytes);
-    }
-
-    HostMemory available_host_memory() {
-#if defined(_WIN32)
-        MEMORYSTATUSEX status{};
-        status.dwLength = sizeof(status);
-        if (GlobalMemoryStatusEx(&status)) {
-            return {static_cast<int64_t>(status.ullAvailPhys), static_cast<int64_t>(status.ullAvailPageFile)};
-        }
-#elif defined(__linux__)
-        std::ifstream meminfo("/proc/meminfo");
-        std::string key, unit;
-        int64_t kib = 0;
-        while (meminfo >> key >> kib >> unit) {
-            if (key == "MemAvailable:" && unit == "kB" && kib >= 0) {
-                return {kib * 1024};
-            }
-        }
-#elif defined(__APPLE__)
-        const mach_port_t host = mach_host_self();
-        vm_size_t page_size    = 0;
-        vm_statistics64_data_t stats{};
-        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-        const bool ok                = host_page_size(host, &page_size) == KERN_SUCCESS &&
-                                       host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count) == KERN_SUCCESS;
-        mach_port_deallocate(mach_task_self(), host);
-        if (ok) {
-            return {static_cast<int64_t>((stats.free_count + uint64_t{stats.inactive_count}) * page_size)};
-        }
-#endif
-        return {};
     }
 
     // The device with the largest budget, preferring a graphics card. An integrated GPU reports the shared system
@@ -998,7 +951,7 @@ namespace sd::backend_fit {
     }
 
     static bool derive_component_specs(const std::vector<Component>& components,
-                                       sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                                       sd::MaxVramAssignment& budgets,
                                        std::string& runtime_spec,
                                        std::string& params_spec,
                                        int& memory_guard_percent,
@@ -1132,7 +1085,7 @@ namespace sd::backend_fit {
 
     // One entry per card for the run plan: the listing the shadowing keeps, with the tightest budget of the card's
     // listings, since they share its memory and any --max-vram cap. The budgets carry the shares of device health.
-    static std::vector<Device> physical_budgets(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
+    static std::vector<Device> physical_budgets(const sd::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
         auto listed = enumerate_gpu_devices(budgets, false, available_vram);
         std::map<std::string, int64_t> tightest;
         for (const auto& device : listed) {
@@ -1155,14 +1108,14 @@ namespace sd::backend_fit {
         return devices;
     }
 
-    std::vector<DeviceBudget> gpu_device_budgets(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
+    std::vector<DeviceBudget> gpu_device_budgets(const sd::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
         std::vector<DeviceBudget> result;
         for (auto& device : physical_budgets(budgets, available_vram))
             result.push_back({device.device, std::move(device.name), static_cast<size_t>(std::max<int64_t>(device.budget_bytes, 0))});
         return result;
     }
 
-    std::string select_default_backend(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
+    std::string select_default_backend(const sd::MaxVramAssignment& budgets, const AvailableVRAM& available_vram) {
         const auto fallback = sd_backend_resolve_name("");
         const auto devices  = physical_budgets(budgets, available_vram);
         const auto selected = select_main_device(devices);
@@ -1178,7 +1131,7 @@ namespace sd::backend_fit {
 
     bool derive_backend_specs(ModelLoader& loader,
                               ggml_type override_wtype,
-                              sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                              sd::MaxVramAssignment& budgets,
                               std::string& runtime_spec,
                               std::string& params_spec,
                               int& memory_guard_percent,
@@ -1189,7 +1142,7 @@ namespace sd::backend_fit {
 
     bool derive_backend_specs(ModelLoader& loader,
                               ggml_type override_wtype,
-                              sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                              sd::MaxVramAssignment& budgets,
                               std::string& runtime_spec,
                               std::string& params_spec,
                               const AvailableVRAM& available_vram,
@@ -1203,7 +1156,7 @@ namespace sd::backend_fit {
 
     bool derive_backend_specs(ModelLoader& loader,
                               ggml_type override_wtype,
-                              sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                              sd::MaxVramAssignment& budgets,
                               std::string& runtime_spec,
                               std::string& params_spec) {
         return derive_backend_specs(loader, override_wtype, budgets, runtime_spec, params_spec, {});

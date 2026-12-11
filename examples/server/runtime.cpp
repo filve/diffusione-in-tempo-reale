@@ -274,7 +274,8 @@ ArgOptions SDSvrParams::get_options() {
     ArgOptions options;
 
     options.string_options = {
-        {"-l", "--listen-ip", "server listen ip (default: 127.0.0.1)", 0, &listen_ip},
+        {"-l", "--listen-ip", "server listen ip, or a unix socket path ending in .sock (default: 127.0.0.1)", 0,
+         &listen_ip},
         {"", "--serve-html-path", "path to HTML file to serve at root (optional)", 0, &serve_html_path},
         {"", "--dgl-dir", "Web UI script directory (default: dgl)", 0, &dgl_dir},
         {"", "--output-dir", "directory for DGL writes and output previews (default: <working directory>/output)", 0,
@@ -282,7 +283,7 @@ ArgOptions SDSvrParams::get_options() {
     };
 
     options.int_options = {
-        {"", "--listen-port", "server listen port (default: 1234)", &listen_port},
+        {"", "--listen-port", "server listen port, ignored for unix sockets (default: 1234)", &listen_port},
         {"", "--degradation-cooldown", "seconds the server waits, after stepping down to a lighter profile, before it tries the next heavier one again; a failed attempt doubles the wait up to one hour (default: 300, 0 = never go back up)", &degradation_cooldown},
         {"", "--max-pending-jobs",
          "maximum number of pending async jobs (default: 64)",
@@ -337,13 +338,19 @@ ArgOptions SDSvrParams::get_options() {
     return options;
 }
 
+bool is_unix_socket_path(const std::string& address) {
+    const std::string suffix = ".sock";
+    return address.size() >= suffix.size() &&
+           address.compare(address.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 bool SDSvrParams::validate() {
     if (listen_ip.empty()) {
         LOG_ERROR("error: the following arguments are required: listen_ip");
         return false;
     }
 
-    if (listen_port < 0 || listen_port > 65535) {
+    if (!is_unix_socket_path(listen_ip) && (listen_port < 0 || listen_port > 65535)) {
         LOG_ERROR("error: listen_port should be in the range [0, 65535]");
         return false;
     }

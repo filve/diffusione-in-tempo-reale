@@ -8,7 +8,7 @@
 #include <limits>
 
 #include "core/device_health.h"
-#include "core/ggml_graph_cut.h"
+#include "core/max_vram.h"
 #include "core/probe/backend_probe.h"
 #include "core/util.h"
 #include "dgl/model_value.h"
@@ -155,7 +155,7 @@ namespace sd::dgl {
                 throw std::runtime_error("batched_cfg expects a boolean");
             batched_cfg = enabled;
         } else if (key == "max_vram") {
-            ggml_graph_cut::MaxVramAssignment limit;
+            MaxVramAssignment limit;
             std::string error;
             if (!limit.parse(value, &error) || !limit.canonicalize_backend_keys(&error))
                 throw std::runtime_error(error);
