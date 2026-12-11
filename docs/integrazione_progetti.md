@@ -25,7 +25,7 @@ controllato:
 | Rilevamento device | `sd_get_device_count()` / `sd_get_device_info()` elencano CPU, GPU e acceleratori con tipo e memoria, prima di caricare un modello | sempre disponibile |
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
-| Profili di risorse | `--profile lite\|balanced\|max\|auto` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera | **disattivo** (come `max`) |
+| Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
 | Errori classificati e memoria di sistema | dopo un fallimento `sd_get_last_error_code()` dà un codice (memoria esaurita, file del modello, backend, ...) e il motivo; `sd_get_system_memory()` riporta RAM totale, disponibile e del processo | sempre disponibile |
 | Server senza modello | `sd-server` parte anche senza `-m`: device e script DGL (anche l'upscale) funzionano, la generazione risponde con un errore chiaro | **attivo** |
@@ -2598,6 +2598,65 @@ sincronizzazioni future.
     libreria e degli esempi superano il controllo della sintassi di clang 18;
     `sd-server` compilato con GCC serve i 141 template uguali byte per byte ai
     file di `dgl-templates/`; `actionlint` non trova errori nel workflow.
+29. **La calibrazione dei profili (`--profile calibrate`)** — `--profile auto`
+    stima dalla dimensione dei file; `--profile calibrate` misura. Prima
+    dell'esecuzione `sd-cli` fa girare la richiesta stessa per qualche passo
+    con ognuno dei profili adatti alla macchina, e tiene il più veloce il cui
+    picco di memoria resta sotto il limite: `--memory-guard` se c'è,
+    altrimenti il 90% della memoria di ogni GPU discreta e della RAM. La
+    memoria si legge dieci volte al secondo durante la prova e comprende
+    quella delle altre applicazioni aperte, così una calibrazione fatta con
+    un'altra applicazione accesa le lascia posto. I profili provati seguono
+    la stessa stima di `auto`: solo `max` se il modello ci sta largo,
+    `balanced` e `lite` se ci sta stretto; se non sta nella GPU anche
+    `lite+offload` (`lite` con i pesi che aspettano in RAM,
+    `--offload-to-cpu`) e `lite-hybrid` (l'encoder di testo sulla CPU), e
+    `lite-disk` se non sta nemmeno in RAM. Se nessuno resta sotto il limite,
+    o finiscono la memoria, si scende ai livelli più leggeri fino a
+    `lite-cpu`, al massimo sei prove.
+
+    Una prova è la richiesta vera (stessa dimensione, fotogrammi, immagini e
+    LoRA) con un'immagine sola e al massimo 4 passi. Prima delle prove i file
+    del modello si leggono una volta, se stanno nella metà della RAM libera,
+    così nessuna prova paga da sola la lettura dal disco. Il tempo della
+    richiesta intera si stima dalla prova più i passi mancanti al ritmo del
+    passo mediano, senza il primo passo di ogni fase che paga il
+    riscaldamento; un profilo fino al 3% più lento vince se usa meno memoria.
+    Una prova che ha già superato il tempo dell'intera richiesta con il
+    profilo più veloce fin lì viene fermata, perché non può più vincere.
+    Un errore che nessun profilo aggira (un file del modello che non si
+    legge, un'opzione sbagliata) chiude la calibrazione con quell'errore.
+
+    Le misure si salvano in `calibration.json` nella cartella della cache
+    dell'utente (`%LOCALAPPDATA%\stable-diffusion.cpp` su Windows,
+    `~/.cache/stable-diffusion.cpp` su Linux) o nel file di
+    `--calibration-file`, e l'esecuzione dopo le riusa senza prove finché non
+    cambiano la build del motore, i device, la RAM totale, i file del modello
+    (percorso, dimensione e data), la forma della richiesta e le opzioni del
+    contesto. I passi e il limite non contano: la scelta si rifà dai numeri
+    salvati, così le stesse misure servono a 20 passi e a 30. `--recalibrate`
+    misura di nuovo; conviene dopo aver aperto o chiuso un'applicazione che
+    tiene molta memoria. Se un'esecuzione dopo una calibrazione esaurisce la
+    memoria, o un backend fallisce, le misure di quella richiesta si
+    dimenticano e la volta dopo si misura di nuovo. `sd-server` calibra
+    all'avvio sulla sua richiesta di default, e il profilo scelto diventa la
+    cima della scala da cui scende quando manca memoria. Il codice sta negli
+    esempi (`examples/common/calibration.*`, `examples/cli/calibrate.*`,
+    `examples/server/startup_calibration.*`) e usa solo l'API pubblica
+    (eventi di avanzamento, `sd_get_device_info()`, `sd_get_system_memory()`):
+    la libreria non cambia. Dettagli in
+    [performance.md](./guides/performance.md#measure-instead-of-estimate---profile-calibrate).
+
+    Provato qui: `test/calibration_test.cpp` passa i suoi 64 controlli con un
+    motore finto, e tre errori messi apposta nel codice (nessuna tolleranza
+    del 3%, profili uguali non saltati, prove lente non fermate) vengono presi
+    ognuno dal suo controllo; `test/calibration_e2e.py` passa i suoi 19
+    controlli con `sd-cli` e `sd-server` veri e il modello sintetico, in circa
+    3 minuti, e da ora gira nei Fork tests. Con il modello sintetico, 64x64 e
+    20 passi sulla CPU, la calibrazione ha stimato "circa 36 s" e
+    l'esecuzione vera ha richiesto 36,4 s. **Non provato**: GPU vere (sulla
+    macchina dei test c'è solo la CPU, dove il modello sta largo e si prova
+    solo `max`) e Windows.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -2612,6 +2671,7 @@ memoria di sistema è stato solo controllato nella sintassi), prova della salute
 dei device (voce 26) su GPU vere, con uno split a livelli fra la scheda
 discreta e la GPU integrata e `termico.py --segnala` su una NVIDIA reale,
 taratura dei valori della salute dei device, taratura delle
-soglie di `--profile auto` e dei preset della sezione 3.6, e il livello di
+soglie di `--profile auto` e dei preset della sezione 3.6, prova di
+`--profile calibrate` su una GPU vera dove il modello non sta (voce 29), e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).

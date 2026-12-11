@@ -63,6 +63,7 @@ else()
 endif()
 
 add_executable(${TARGET}
+    ../common/calibration.cpp
     ../common/common.cpp
     ../common/dgl_model_sources.cpp
     ../common/log.cpp
@@ -72,6 +73,7 @@ add_executable(${TARGET}
     server_access.cpp
     runtime.cpp
     recovery.cpp
+    startup_calibration.cpp
     guardian.cpp
     model_catalog.cpp
     routes_models.cpp

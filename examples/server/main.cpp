@@ -28,6 +28,7 @@
 #include "recovery.h"
 #include "routes.h"
 #include "runtime.h"
+#include "startup_calibration.h"
 
 #ifdef HAVE_INDEX_HTML
 #include "frontend/dist/gen_index_html.h"
@@ -349,7 +350,13 @@ int main(int argc, const char** argv) {
         }
         return ctx;
     };
-    ContextKeeper keeper(ctx_params, profile_level, keeper_settings, keeper_hooks);
+    sd_profile::Level base_level = profile_level;
+    if (ctx_params.profile == "calibrate" && !model_requested) {
+        LOG_WARN("profile calibrate needs a model given at start (-m or --diffusion-model): the server starts with the defaults of the engine");
+    } else if (!calibrate_server_start(ctx_params, default_gen_params, keeper_hooks.create_context, base_level)) {
+        return 1;
+    }
+    ContextKeeper keeper(ctx_params, base_level, keeper_settings, keeper_hooks);
     std::mutex sd_ctx_mutex;
 
     if (model_requested) {
