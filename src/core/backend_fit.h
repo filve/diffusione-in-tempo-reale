@@ -6,9 +6,11 @@
 #include <string>
 #include <vector>
 
-#include "core/ggml_graph_cut.h"
+#include "core/max_vram.h"
+#include "ggml.h"
 #include "model_loader.h"
 #include "stable-diffusion.h"
+#include "weights/memory_budget.h"
 
 namespace sd {
     struct TilingConfig;
@@ -16,30 +18,22 @@ namespace sd {
 
 namespace sd::backend_fit {
 
-    struct HostMemory {
-        int64_t physical_bytes = -1;
-        int64_t commit_bytes   = -1;
-        int64_t available_bytes() const;
-    };
+    using HostMemory    = sd::weights::HostMemory;
+    using AvailableVRAM = sd::weights::AvailableVRAM;
+    using DeviceBudget  = sd::weights::DeviceBudget;
+    using sd::weights::available_host_memory;
 
-    HostMemory available_host_memory();
-
-    using AvailableVRAM = std::function<size_t(ggml_backend_dev_t, size_t, size_t)>;
-
-    std::string select_default_backend(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram = {});
-
-    struct DeviceBudget {
-        ggml_backend_dev_t device = nullptr;
-        std::string name;
-        size_t bytes = 0;
-    };
+    // The device enumeration behind sd::weights::select_default_backend(), physical_device_key() and
+    // gpu_device_budgets(): a device that device health excludes has no budget, one under strain offers
+    // less, and a card that two backends list counts once.
+    std::string select_default_backend(const sd::MaxVramAssignment& budgets, const AvailableVRAM& available_vram = {});
 
     // Identifies the physical GPU; backends exposing the same card share it.
     std::string physical_device_key(ggml_backend_dev_t device);
 
     // Weight and compute budget of each physical GPU after --max-vram and reclaimable weights.
     // A card exposed by several backends is listed once, preferring CUDA when available.
-    std::vector<DeviceBudget> gpu_device_budgets(const sd::ggml_graph_cut::MaxVramAssignment& budgets, const AvailableVRAM& available_vram = {});
+    std::vector<DeviceBudget> gpu_device_budgets(const sd::MaxVramAssignment& budgets, const AvailableVRAM& available_vram = {});
 
     enum class MultiGpuMode {
         AUTO,
@@ -59,7 +53,7 @@ namespace sd::backend_fit {
 
     bool derive_backend_specs(ModelLoader& loader,
                               ggml_type override_wtype,
-                              sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                              sd::MaxVramAssignment& budgets,
                               std::string& runtime_spec,
                               std::string& params_spec);
 
@@ -67,7 +61,7 @@ namespace sd::backend_fit {
     // weights read from disk: without the guard nothing would release them between segments.
     bool derive_backend_specs(ModelLoader& loader,
                               ggml_type override_wtype,
-                              sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                              sd::MaxVramAssignment& budgets,
                               std::string& runtime_spec,
                               std::string& params_spec,
                               int& memory_guard_percent,
@@ -75,7 +69,7 @@ namespace sd::backend_fit {
 
     bool derive_backend_specs(ModelLoader& loader,
                               ggml_type override_wtype,
-                              sd::ggml_graph_cut::MaxVramAssignment& budgets,
+                              sd::MaxVramAssignment& budgets,
                               std::string& runtime_spec,
                               std::string& params_spec,
                               const AvailableVRAM& available_vram,

@@ -91,7 +91,7 @@ namespace sd::api {
         bool readable = true;
         for (const auto& [path, prefix] : sources)
             readable = readable && (!path || !*path || loader.init_from_file(path, prefix));
-        sd::ggml_graph_cut::MaxVramAssignment budgets;
+        sd::MaxVramAssignment budgets;
         std::string error;
         std::string params_spec;
         int memory_guard = settings.memory_guard;
