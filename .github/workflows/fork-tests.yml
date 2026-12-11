@@ -89,6 +89,9 @@ jobs:
       - name: Guardian example for independent agents
         run: python3 test/agenti_guardiano_test.py --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
 
+      - name: Calibration of the profiles
+        run: python3 test/calibration_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
+
       - name: termico.py
         run: python3 test/termico_test.py
 
