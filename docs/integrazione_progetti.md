@@ -2457,6 +2457,58 @@ sincronizzazioni future.
     prima della sincronizzazione e vi trova lo script DGL. **Non provato**:
     una GPU reale e le build CUDA, ROCm, Windows e macOS, che fa la CI della
     PR verso master.
+
+    La sincronizzazione 15, fino a `571e42f`, porta sei commit di upstream
+    del 12 dicembre 2026:
+    - le LoRA si uniscono ai pesi anche quando questi aspettano in RAM
+      (#2588): con `--lora-apply-mode auto` l'unione vale per i pesi non
+      quantizzati e INT8 sul device di calcolo o in RAM, e l'applicazione
+      durante il calcolo resta per lo split a righe, i pesi letti dal disco,
+      quelli su un'altra GPU e gli altri formati quantizzati. Le statistiche
+      dell'unione a blocchi escono raccolte, e i delta dei pesi di Krea2 si
+      applicano (#2589);
+    - su CUDA, le LoRA applicate durante il calcolo fanno in un solo kernel
+      la proiezione, la scala e la somma (#2590);
+    - Spark-Attn, un'attenzione CUDA per Wan, LTX-2 e MiniMax H3, con
+      `--attn-type spark` (#2591);
+    - la lettura in anticipo dei pesi (#2592): solo il segmento successivo
+      con pesi riserva memoria sul device e vi carica i suoi pesi, mentre
+      quelli dopo leggono i file soltanto in RAM. Dalla sincronizzazione 13
+      (#2553) potevano caricare sul device più segmenti in anticipo; la
+      struttura nuova del prefetch (`src/weights/prefetcher.*`,
+      `prefetch_job.*`) resta. Il log di un'esecuzione a segmenti dice
+      quanti segmenti hanno i pesi pronti (`Weights ready`) e quanti sono
+      finiti (`Compute done`). La memory guard del fork continua a sospendere
+      la lettura in anticipo quando la memoria è sotto pressione, con
+      `prefetch_enabled()` in `src/model_manager.h`;
+    - il tempo di esecuzione dei grafi DGL nel log, che l'opzione
+      `log_execution_time` dei contesti DGL spegne (#2596).
+
+    Due conflitti, piccoli: il commento di `sd_dgl_ctx_set()` in
+    `include/stable-diffusion.h` elenca le opzioni di entrambi
+    (`log_execution_time` di upstream, `memory_guard` e
+    `disable_backend_fallback` del fork), e in `src/core/console_output.cpp`
+    il blocco nuovo di upstream (`ScopedVerboseToDebug`, #2589) va prima del
+    commento del fork su `log_printf()`. Nei sedici file cambiati sia dal fork
+    sia da upstream non si perde nessuna delle 911 righe del fork e non torna
+    nessuna riga che il fork aveva tolto; nei sei commit nessuna riga
+    aggiunta era stata tolta nelle settimane prima, a parte un argomento di
+    `sol_attention.cu` andato a capo in un altro punto. Il passo indietro di
+    #2592 è nel comportamento, non nel codice.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi, e i 26 sorgenti toccati dall'unione
+    superano anche il controllo della sintassi di clang 18; passano i
+    tredici programmi di `test/`, i test e2e con il modello sintetico
+    (annullamento, 46 controlli; guardiano, 70; agenti, 91; calibrazione,
+    18), `termico_test.py` (161), `security_smoke.sh` (19) e il test del
+    pacchetto Windows; il catalogo dei built-in DGL è aggiornato. Prove a
+    mano: `sd-cli` genera con il modello sintetico e il log dice «DGL
+    execution completed in 4.84 s»; con `--attn-type spark` sulla CPU usa
+    flash, e l'immagine ha gli stessi pixel di quella con l'attenzione di
+    default. **Non provato**: una GPU reale (Spark-Attn, il kernel CUDA delle
+    LoRA, la lettura in anticipo del solo segmento successivo) e le build
+    CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

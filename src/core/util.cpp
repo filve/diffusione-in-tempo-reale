@@ -582,7 +582,6 @@ sd::SegmentProgressScope::SegmentProgressScope(const char* model, size_t total, 
         }
         segment_transfers = transfers_;
         active_ = segment_progress_active = true;
-        notify(&progress_);
     }
 }
 
