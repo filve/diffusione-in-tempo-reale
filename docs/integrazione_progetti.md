@@ -2418,6 +2418,45 @@ sincronizzazioni future.
     provato**: una GPU reale (la memory guard su GPU insieme alla lettura in
     anticipo di più segmenti, Sol-Attn), e le build CUDA, ROCm, Windows e
     macOS, che fa la CI della PR verso master.
+
+    La sincronizzazione 14, fino a `af25402`, porta sei commit di upstream
+    dell'11 e 12 dicembre 2026:
+    - la tabella dei template DGL incorporati in `sd-server` non passa più il
+      limite di passi di clang (#2583): il suffisso `sv` dà la lunghezza di
+      ogni template al momento della compilazione. È lo stesso problema che
+      il fork aveva corretto con `builtin_dgl_text()` (voce 28); nel
+      conflitto `dgl_templates_builtin.h.in` torna uguale a quello di
+      upstream e `examples/server/CMakeLists.txt` prende la sua riga;
+    - `#include <set>` in `src/name_conversion.cpp` (#2580), la stessa riga
+      che il fork aveva aggiunto nella sincronizzazione 13;
+    - `sd-server` esce prima di mettersi in ascolto se non riconosce la
+      famiglia del modello di partenza (#2584). Upstream controlla
+      `runtime.sd_ctx`, che nel fork non c'è perché il contesto è del
+      `ContextKeeper`: il controllo va subito dopo `keeper.start()`, legge
+      il contesto con `try_with_context()` e scrive lo stesso messaggio;
+    - gli script DGL si rivedono e si riaprono dalle immagini e dai video che
+      li contengono (#2582): `sd_read_media_metadata()` nell'API pubblica, il
+      rapporto dei metadati di `sd-cli -M metadata` in
+      `examples/cli/metadata_report.*`, il built-in DGL `read_metadata`
+      tolto (nessuno script del fork lo usava) e l'interfaccia web
+      aggiornata;
+    - le parentesi quadre e le barre rovesciate precedute da una barra
+      rovesciata nei prompt (#2585) e i fotogrammi chiave di LTX
+      rimpiccioliti con l'antialias (#2586).
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi, e i nove sorgenti toccati dall'unione
+    superano anche il controllo della sintassi di clang 18; passano i
+    tredici programmi di `test/`, i test e2e con il modello sintetico
+    (annullamento, guardiano, agenti, calibrazione), `termico_test.py` e i
+    modelli e le opzioni ostili di `security_smoke.sh`; il catalogo dei
+    built-in DGL è aggiornato. Prove a mano: `sd-server` con un file
+    safetensors valido ma senza un modello riconoscibile esce con codice 1 e
+    «Startup model validation failed: cannot identify model family», senza
+    mettersi in ascolto; `sd-cli -M metadata` legge un'immagine generata
+    prima della sincronizzazione e vi trova lo script DGL. **Non provato**:
+    una GPU reale e le build CUDA, ROCm, Windows e macOS, che fa la CI della
+    PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

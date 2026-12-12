@@ -25,6 +25,7 @@
 #include "common/resource_owners.hpp"
 #include "dgl.h"
 #include "media_input.h"
+#include "metadata_report.h"
 
 namespace fs = std::filesystem;
 
