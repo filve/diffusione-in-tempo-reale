@@ -2717,7 +2717,7 @@ sincronizzazioni future.
     ognuno dal suo controllo: nessuna tolleranza del 3%, profili uguali non
     saltati, prove lente non fermate, nessuna tolleranza di 2 punti sul
     picco, i 2 punti esatti esclusi, il primo passo contato per intero,
-    nessuna stima dei passi mancanti; `test/calibration_e2e.py` passa i suoi 19
+    nessuna stima dei passi mancanti; `test/calibration_e2e.py` passa i suoi 18
     controlli con `sd-cli` e `sd-server` veri e il modello sintetico, in circa
     3 minuti, e da ora gira nei Fork tests. Con il modello sintetico, 64x64 e
     20 passi sulla CPU, la calibrazione ha stimato "circa 36 s" e
