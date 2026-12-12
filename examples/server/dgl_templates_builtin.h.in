@@ -2,7 +2,6 @@
 #define __SD_EXAMPLES_SERVER_DGL_TEMPLATES_BUILTIN_H__
 
 #include <array>
-#include <cstddef>
 #include <string_view>
 
 struct BuiltinDglTemplate {
@@ -10,14 +9,11 @@ struct BuiltinDglTemplate {
     std::string_view source;
 };
 
-// The length comes from the array type: with libstdc++, measuring a literal in a constant expression walks
-// every character, and the templates together pass clang's constexpr step limit.
-template <std::size_t N>
-constexpr std::string_view builtin_dgl_text(const char (&text)[N]) {
-    return {text, N - 1};
-}
-
-static constexpr std::array<BuiltinDglTemplate, @SD_BUILTIN_DGL_TEMPLATE_COUNT@> k_builtin_dgl_templates{{
-@SD_BUILTIN_DGL_TEMPLATES@}};
+static constexpr auto k_builtin_dgl_templates = [] {
+    // The sv suffix avoids scanning every template for its length during constant evaluation.
+    using namespace std::string_view_literals;
+    return std::array<BuiltinDglTemplate, @SD_BUILTIN_DGL_TEMPLATE_COUNT@>{{
+@SD_BUILTIN_DGL_TEMPLATES@    }};
+}();
 
 #endif
