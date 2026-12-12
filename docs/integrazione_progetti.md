@@ -2637,6 +2637,23 @@ sincronizzazioni future.
     libreria e degli esempi superano il controllo della sintassi di clang 18;
     `sd-server` compilato con GCC serve i 141 template uguali byte per byte ai
     file di `dgl-templates/`; `actionlint` non trova errori nel workflow.
+
+    Nella stessa esecuzione del `master` anche l'immagine SYCL non è
+    arrivata in fondo: GitHub l'ha annullata al limite delle 6 ore, con la
+    compilazione della parte CPU di ggml (`ggml-cpu`; l'ultimo file avviato
+    era `repack.cpp`) ancora aperta dopo quasi sei ore senza scrivere
+    niente. Con lo stesso ggml e la stessa versione di oneAPI, il 7 e l'8
+    dicembre l'immagine si costruiva in 28 minuti. Era l'unica a compilare
+    ggml con `-march=native`, cioè per il processore della macchina di
+    GitHub che capita a fare la build: le altre immagini passano
+    `-DGGML_NATIVE=OFF`. Ora lo passa anche `docker/Dockerfile.sycl`, e
+    ggml si compila per la base AVX2 (`-msse4.2 -mf16c -mfma -mbmi2 -mavx
+    -mavx2`, come mostra la configurazione), così l'immagine parte anche
+    sui processori più vecchi di quello della CI. Nell'esecuzione dopo del
+    `master` (`0542ad9`), ancora con `-march=native`, l'immagine si è
+    costruita in 31 minuti: il blocco dipendeva dalla macchina che era
+    capitata, o è stato un caso isolato. Con `-DGGML_NATIVE=OFF` il codice
+    che il compilatore deve produrre non dipende più da quella macchina.
 29. **La calibrazione dei profili (`--profile calibrate`)** — `--profile auto`
     stima dalla dimensione dei file; `--profile calibrate` misura. Prima
     dell'esecuzione `sd-cli` fa girare la richiesta stessa per qualche passo

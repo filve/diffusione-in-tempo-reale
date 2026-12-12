@@ -20,8 +20,12 @@ WORKDIR /sd.cpp
 
 COPY . .
 
+# GGML_NATIVE=OFF builds the CPU code for the AVX2 baseline, as in the other images, instead of for the CPU of
+# whichever machine builds the image: an image built with -march=native may not start on an older CPU, and the
+# compiler time then depends on that machine.
 RUN mkdir build && cd build && \
     cmake .. -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx -DSD_SYCL=ON -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_NATIVE=OFF \
         -DSD_OPENSSL=ON -DOPENSSL_USE_STATIC_LIBS=TRUE -DCMAKE_REQUIRE_FIND_PACKAGE_OpenSSL=TRUE && \
     cmake --build . --config Release -j$(nproc)
 
