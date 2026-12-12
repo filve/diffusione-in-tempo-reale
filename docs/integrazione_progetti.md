@@ -2509,6 +2509,38 @@ sincronizzazioni future.
     default. **Non provato**: una GPU reale (Spark-Attn, il kernel CUDA delle
     LoRA, la lettura in anticipo del solo segmento successivo) e le build
     CUDA, ROCm, Windows e macOS, che fa la CI della PR verso master.
+
+    La sincronizzazione 16, fino a `64fc2ba`, porta due commit di upstream
+    del 12 e 13 dicembre 2026:
+    - nelle modifiche di immagini dell'API OpenAI di `sd-server`
+      (`/v1/images/edits`), con una maschera la prima immagine caricata fa
+      anche da immagine iniziale da ridipingere (#2603); prima le immagini
+      caricate erano solo riferimenti anche con la maschera. Un
+      `init_image` indicato vince, e una maschera senza un'immagine valida
+      dà l'errore «mask requires a valid uploaded image or init_image»;
+    - in LTX-2.5 i timestep dell'attenzione incrociata fra audio e video
+      vengono scalati (#2594).
+
+    Nessun conflitto: in `examples/server/routes_openai.cpp` e
+    `examples/server/api.md`, cambiati anche dal fork, non si perde nessuna
+    riga del fork e non torna nessuna riga che il fork aveva tolto.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori né avvisi, e `routes_openai.cpp` e
+    `src/model/integrations/ltxav.cpp`, che include l'header di LTX
+    cambiato, superano anche il controllo della sintassi di clang 18;
+    passano i tredici programmi di `test/`, i test e2e con il modello
+    sintetico (annullamento, 46 controlli; guardiano, 70; agenti, 91;
+    calibrazione, 18), `termico_test.py` (161), `security_smoke.sh` (19) e
+    il test del pacchetto Windows; il catalogo dei built-in DGL è
+    aggiornato. Prova a mano di `/v1/images/edits` con il modello
+    sintetico: un'immagine con la maschera e un'immagine sola rispondono
+    200 con un'immagine; la sola maschera risponde 400 («at least one
+    image[] or prompt_images in sd_cpp_extra_args required»); una maschera
+    con l'immagine solo in `prompt_images` risponde 400 con l'errore nuovo,
+    «mask requires a valid uploaded image or init_image». **Non provato**:
+    LTX-2.5 con l'audio, che richiede il modello, e le build CUDA, ROCm,
+    Windows e macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
