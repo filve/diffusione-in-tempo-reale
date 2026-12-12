@@ -81,14 +81,17 @@ expect "the zip is named after the build" test -f "$zip"
 listing="$(unzip -Z1 "$zip" 2>/dev/null)"
 [[ -n "$listing" && -z "$(grep -v "^$name/" <<<"$listing")" ]] &&
     ok "everything is in one folder named like the zip" || bad "everything is in one folder named like the zip"
-[[ "$(wc -l <<<"$listing" | tr -d ' ')" -eq 26 ]] &&
-    ok "20 shared files + CUDA module + 3 runtime DLLs + Vulkan module + LEGGIMI.txt" || bad "the package has $(wc -l <<<"$listing" | tr -d ' ') files, expected 26"
+[[ "$(wc -l <<<"$listing" | tr -d ' ')" -eq 27 ]] &&
+    ok "20 shared files + CUDA module + 3 runtime DLLs + Vulkan module + LEGGIMI.txt + prova_calibrazione.ps1" || bad "the package has $(wc -l <<<"$listing" | tr -d ' ') files, expected 27"
 [[ "$(member "$zip" "$name/sd-cli.exe")" == "cuda:sd-cli.exe" ]] && ok "the programs come from the CUDA zip" || bad "the programs come from the CUDA zip"
 [[ "$(member "$zip" "$name/stable-diffusion.dll")" == "cuda:stable-diffusion.dll" ]] && ok "stable-diffusion.dll comes from the CUDA zip" || bad "stable-diffusion.dll comes from the CUDA zip"
 [[ "$(member "$zip" "$name/ggml-cuda.dll")" == "cuda:ggml-cuda.dll" ]] && ok "ggml-cuda.dll is there" || bad "ggml-cuda.dll is there"
 [[ "$(member "$zip" "$name/ggml-vulkan.dll")" == "vulk:ggml-vulkan.dll" ]] && ok "ggml-vulkan.dll comes from the Vulkan zip" || bad "ggml-vulkan.dll comes from the Vulkan zip"
 [[ "$(member "$zip" "$name/cublasLt64_12.dll")" == "cudart:cublasLt64_12.dll" ]] && ok "the CUDA runtime DLLs are there" || bad "the CUDA runtime DLLs are there"
 member "$zip" "$name/LEGGIMI.txt" | grep -q 'commit abc1234' && ok "LEGGIMI.txt names the commit" || bad "LEGGIMI.txt names the commit"
+unzip -p "$zip" "$name/prova_calibrazione.ps1" 2>/dev/null | cmp -s - "$repo_root/scripts/prova_calibrazione.ps1" &&
+    ok "prova_calibrazione.ps1 is the one of scripts/" || bad "prova_calibrazione.ps1 is the one of scripts/"
+member "$zip" "$name/LEGGIMI.txt" | grep -q 'prova_calibrazione.ps1' && ok "LEGGIMI.txt explains prova_calibrazione.ps1" || bad "LEGGIMI.txt explains prova_calibrazione.ps1"
 grep -qi 'warning' "$work/normal.log" && bad "no warning when the shared files have the same size" || ok "no warning when the shared files have the same size"
 
 # 2. Running it again in the input directory: its own output is not taken for an input.
@@ -145,6 +148,11 @@ make_inputs "$work/has-readme" abc1234 abc1234
 rm "$work/has-readme/sd-master-abc1234-bin-win-cuda12-x64.zip"
 make_zip "$work/has-readme/sd-master-abc1234-bin-win-cuda12-x64.zip" cuda "${common[@]}" ggml-cuda.dll LEGGIMI.txt
 expect_failure "refuses to overwrite a LEGGIMI.txt that a zip already has" "$work/has-readme" 'already contain a LEGGIMI.txt'
+
+make_inputs "$work/has-check" abc1234 abc1234
+rm "$work/has-check/sd-master-abc1234-bin-win-cuda12-x64.zip"
+make_zip "$work/has-check/sd-master-abc1234-bin-win-cuda12-x64.zip" cuda "${common[@]}" ggml-cuda.dll prova_calibrazione.ps1
+expect_failure "refuses to overwrite a prova_calibrazione.ps1 that a zip already has" "$work/has-check" 'already contain a prova_calibrazione.ps1'
 
 make_inputs "$work/same-name" abc1234 abc1234
 rm "$work/same-name/cudart-sd-bin-win-cu12-x64.zip"

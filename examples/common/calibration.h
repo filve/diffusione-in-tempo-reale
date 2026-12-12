@@ -68,7 +68,7 @@ namespace sd_calibration {
         bool within_limit = false;  // false when every trial that worked went over the limit
     };
     // The fastest trial whose peaks stay at or under limit_percent; one up to 3% slower wins with a lower peak.
-    // When none stays under the limit, the one with the lowest peak.
+    // When none stays under the limit, the fastest of those whose peak is within 2 points of the lowest.
     Choice choose(const std::vector<Trial>& trials, int steps, int limit_percent);
 
     struct MemoryReading {
@@ -85,7 +85,8 @@ namespace sd_calibration {
         void on_memory(const MemoryReading& reading);
         static void progress_callback(const sd_generation_progress_t* event, void* recorder);
 
-        // How the runner stops its generation; the recorder calls it once when the trial passes its deadline.
+        // How the runner stops its generation; the recorder calls it once when the trial passes its deadline, or is
+        // bound to pass it at the pace of its steps so far.
         void set_cancel(std::function<void()> cancel);
         void set_deadline(double deadline, std::function<double()> seconds);
         bool stopped_for_time() const;
@@ -115,8 +116,8 @@ namespace sd_calibration {
 
     // Identifies a plan: the engine, the devices and the RAM (not their free memory), the model files with their
     // size and time, the shape of the request (mode, size, frames, images, LoRAs, guidance) and the context options
-    // as given. The number of steps and the memory limit are not in it: the choice is made again from the saved
-    // trials for the request of the moment.
+    // as given. The number of steps is not in it: the choice is made again from the saved trials for the request of
+    // the moment. --memory-guard, which also sets the memory limit, is a context option and is in it.
     nlohmann::json make_key(const Machine& machine, const SDContextParams& ctx, const SDGenerationParams& gen, const std::string& mode);
 
     // calibration.json in the cache folder of the user (%LOCALAPPDATA%, ~/Library/Caches, $XDG_CACHE_HOME or

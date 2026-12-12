@@ -26,6 +26,11 @@ namespace sd_calibration {
         constexpr size_t MAX_PLANS        = 32;
         constexpr int MAX_TRIAL_STEPS     = 4;
         constexpr double SLOWER_TOLERANCE = 1.03;
+        // Over the limit, peaks this many points apart count as equal: so small a difference can come from the
+        // other programs alone.
+        constexpr double PEAK_TOLERANCE = 2.0;
+        // The first step of a pass pays the warm-up, so the steps after it may be up to twice as fast.
+        constexpr double FIRST_STEP_SHARE = 0.5;
         constexpr double MiB              = 1024.0 * 1024.0;
         constexpr double GiB              = 1024.0 * 1024.0 * 1024.0;
 
@@ -294,7 +299,7 @@ namespace sd_calibration {
                     too_slow    = true;
                     trial.error = SD_ERROR_CANCELLED;
                     char text[160];
-                    snprintf(text, sizeof(text), "stopped after %.1f s, longer than the whole request takes with the fastest profile",
+                    snprintf(text, sizeof(text), "stopped after %.1f s, bound to take longer than the whole request with the fastest profile",
                              trial.seconds);
                     trial.message = text;
                 } else {
@@ -417,13 +422,20 @@ namespace sd_calibration {
             choice.within_limit = true;
             return choice;
         }
+        int lowest = -1;
         for (size_t i = 0; i < trials.size(); ++i) {
-            if (!trials[i].ok) {
-                continue;
+            if (trials[i].ok && (lowest < 0 || peak(trials[i]) < peak(trials[lowest]))) {
+                lowest = static_cast<int>(i);
             }
-            if (choice.index < 0 || peak(trials[i]) < peak(trials[choice.index]) ||
-                (peak(trials[i]) == peak(trials[choice.index]) &&
-                 predict_seconds(trials[i], steps) < predict_seconds(trials[choice.index], steps))) {
+        }
+        if (lowest < 0) {
+            return choice;
+        }
+        choice.index       = lowest;
+        const double bound = peak(trials[lowest]) + PEAK_TOLERANCE;
+        for (size_t i = 0; i < trials.size(); ++i) {
+            if (trials[i].ok && peak(trials[i]) <= bound &&
+                predict_seconds(trials[i], steps) < predict_seconds(trials[choice.index], steps)) {
                 choice.index = static_cast<int>(i);
             }
         }
@@ -455,17 +467,21 @@ namespace sd_calibration {
         std::function<void()> cancel;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            double still = 0;  // what the pass still needs at the pace of its steps so far
             if (event.stage != nullptr && std::strcmp(event.stage, "sampling") == 0 && event.stage_data != nullptr) {
                 const auto* sampling = static_cast<const sd_sampling_progress_t*>(event.stage_data);
+                const double left    = static_cast<double>(std::max<int64_t>(0, event.total - event.completed));
                 if (event.completed == 0) {
                     sampled_steps_ += static_cast<int>(event.total);
                 } else if (event.completed == 1) {
                     first_steps_.push_back(sampling->step_seconds);
+                    still = left * sampling->step_seconds * FIRST_STEP_SHARE;
                 } else {
                     later_steps_.push_back(sampling->step_seconds);
+                    still = left * median(later_steps_);
                 }
             }
-            if (!stopped_ && cancel_ && seconds_ && seconds_() > deadline_) {
+            if (!stopped_ && cancel_ && seconds_ && seconds_() + still > deadline_) {
                 stopped_ = true;
                 cancel   = cancel_;
             }
@@ -868,8 +884,9 @@ namespace sd_calibration {
                 snprintf(text, sizeof(text), "calibration: %s, the fastest profile that stays under %d%% of the memory", name.c_str(),
                          settings.limit_percent);
             } else {
-                snprintf(text, sizeof(text), "calibration: %s, the one with the lowest memory peak: no profile stayed under %d%% of the memory",
-                         name.c_str(), settings.limit_percent);
+                snprintf(text, sizeof(text),
+                         "calibration: %s, the fastest of those within %.0f points of the lowest memory peak: no profile stayed under %d%% of the memory",
+                         name.c_str(), PEAK_TOLERANCE, settings.limit_percent);
             }
             lines.push_back(text);
         } else {

@@ -408,8 +408,10 @@ The profiles tried follow the same estimate as `auto`:
 When none of them stays under the limit (or they run out of memory), the lighter
 levels of the [server ladder](#more-levels-for-the-server) are tried one at a time
 down to `lite-cpu`, at most six trials in all; without a GPU the ladder stops at
-`lite-disk`. Options given on the command line win, as with every profile, and a
-profile they make identical to one already tried is skipped.
+`lite-disk`. If none stays under the limit even then, the fastest of those whose peak
+is within 2 points of the lowest is kept: so small a difference can come from the
+other programs alone. Options given on the command line win, as with every profile,
+and a profile they make identical to one already tried is skipped.
 
 A trial is the request as given (the same size, frames, images and LoRAs) with one
 image and at most 4 steps; a request of 4 steps or fewer runs whole. The model files
@@ -418,8 +420,11 @@ trial finds them in the cache of the system and none is slowed by the disk alone
 The time of the whole request is the time of the trial plus the missing steps at the
 median pace of the trial, leaving out the first step of each pass, which pays for
 the warm-up; a profile up to 3% slower wins when its memory peak is lower. A trial
-that has already taken longer than the whole request takes with the fastest profile
-so far is stopped, since it can no longer win. A failure that no profile gets around
+is stopped as soon as it is bound to take longer than the whole request takes with
+the fastest profile so far, since it can no longer win: when its time, plus the steps
+it still has to run at the pace of its steps so far, passes that. After the first step
+of a pass, which pays for the warm-up, the steps still to run count at half its time.
+A failure that no profile gets around
 (a model file that cannot be read, an invalid option) ends the calibration with that
 error.
 
@@ -440,11 +445,12 @@ or `~/.cache/stable-diffusion.cpp` elsewhere), or in the file given with
 `--calibration-file`. The next run uses them without trials as long as the build of
 the engine, the devices and their total memory, the total RAM, the model files (path,
 size and modification time), the shape of the request (mode, size, frames, images,
-LoRAs, guidance) and the context options stay the same. The number of steps and the
-limit are not part of that: the choice is made again from the saved figures, so the
-same measurements serve a request of 20 steps and one of 30. `--recalibrate` measures
-again; it is worth doing after closing or opening an application that holds much
-memory. When a run of `sd-cli` that followed a calibration runs out of memory, or a
+LoRAs, guidance) and the context options stay the same. The number of steps is not
+part of that: the choice is made again from the saved figures, so the same
+measurements serve a request of 20 steps and one of 30. `--memory-guard`, which also
+sets the limit, is a context option, so another value runs the trials again.
+`--recalibrate` measures again; it is worth doing after closing or opening an
+application that holds much memory. When a run of `sd-cli` that followed a calibration runs out of memory, or a
 backend fails, the measurements of that request are forgotten and the next run
 measures again. The file keeps the 32 most recent requests.
 
@@ -459,6 +465,30 @@ defaults of the engine.
 
 A calibration costs a few short runs, each loading the model: on a machine where the
 model does not fit, about four trials.
+
+On a laptop with an RTX 3060 of 6 GB and 16 GB of RAM, more than half of it held by
+other programs, an SDXL checkpoint of 6.5 GiB at 1024x1024 and 25 steps:
+
+```
+  lite             51.3 s for 4 steps, 11.76 s a step, GPU 84%, RAM 95% -> about 298 s for 25 steps
+  lite+offload     35.7 s for 4 steps, 6.45 s a step, GPU 83%, RAM 95% -> about 171 s for 25 steps
+  lite-hybrid      46.0 s for 4 steps, 9.38 s a step, GPU 82%, RAM 95% -> about 243 s for 25 steps
+  lite-disk        44.1 s for 4 steps, 9.42 s a step, GPU 81%, RAM 94% -> about 242 s for 25 steps
+  lite-cpu       stopped after 192.5 s, longer than the whole request takes with the fastest profile
+calibration: lite-disk, the one with the lowest memory peak: no profile stayed under 90% of the memory
+```
+
+Every profile took the RAM over 90%, and that build kept the lowest peak: the run with
+`lite-disk` then took 216.8 s, against 283.5 s with `lite`, the choice of `auto`. The
+run that measured took 615 s, trials included. With the rules described above, the same
+measurements give `lite+offload`, about 171 s, whose peak is less than one point
+higher, and `lite-cpu` stops about a minute earlier, at about 130 s instead of 192.5 s.
+
+On Windows, `scripts/prova_calibrazione.ps1` (also in the CUDA + Vulkan zip of the
+releases) runs one request with `auto`, with `calibrate --recalibrate` and with the
+saved measurements, and writes the times, the GPU memory read by `nvidia-smi`, the
+choices and the estimate next to the real time into one `riepilogo.txt`. Its messages
+are in Italian.
 
 ### More levels for the server
 

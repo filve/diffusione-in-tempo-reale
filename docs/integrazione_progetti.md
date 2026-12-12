@@ -451,8 +451,10 @@ Oltre ai pacchetti portabili, ogni release `master-<n>-<commit>` (workflow
 `cudart-sd-bin-win-cu12-x64.zip` (le DLL di CUDA). Per usare insieme la scheda
 NVIDIA (CUDA) e le altre GPU del computer (Vulkan: AMD, anche la grafica
 integrata, e Intel) c'è anche `sd-master-<commit>-bin-win-cuda12-vulkan-x64.zip`:
-una cartella sola con i file dello zip CUDA, le DLL di CUDA, `ggml-vulkan.dll` e
-un `LEGGIMI.txt`. Si scompatta e si usa, senza altri passaggi.
+una cartella sola con i file dello zip CUDA, le DLL di CUDA, `ggml-vulkan.dll`,
+un `LEGGIMI.txt` e `prova_calibrazione.ps1`, lo script che confronta
+`--profile auto` e `--profile calibrate` sullo stesso modello (voce 29). Si
+scompatta e si usa, senza altri passaggi.
 
 Non basta scompattare lo zip Vulkan sopra quello CUDA: quasi tutti i file hanno
 lo stesso nome, ma `stable-diffusion.dll` è compilata in modo diverso (solo
@@ -2753,7 +2755,10 @@ sincronizzazioni future.
     `--offload-to-cpu`) e `lite-hybrid` (l'encoder di testo sulla CPU), e
     `lite-disk` se non sta nemmeno in RAM. Se nessuno resta sotto il limite,
     o finiscono la memoria, si scende ai livelli più leggeri fino a
-    `lite-cpu`, al massimo sei prove.
+    `lite-cpu`, al massimo sei prove. Se nemmeno così uno resta sotto il
+    limite, vince il più veloce fra quelli con il picco entro 2 punti dal più
+    basso: una differenza così piccola può venire dalle sole altre
+    applicazioni.
 
     Una prova è la richiesta vera (stessa dimensione, fotogrammi, immagini e
     LoRA) con un'immagine sola e al massimo 4 passi. Prima delle prove i file
@@ -2762,8 +2767,11 @@ sincronizzazioni future.
     richiesta intera si stima dalla prova più i passi mancanti al ritmo del
     passo mediano, senza il primo passo di ogni fase che paga il
     riscaldamento; un profilo fino al 3% più lento vince se usa meno memoria.
-    Una prova che ha già superato il tempo dell'intera richiesta con il
-    profilo più veloce fin lì viene fermata, perché non può più vincere.
+    Una prova viene fermata appena è destinata a superare il tempo
+    dell'intera richiesta con il profilo più veloce fin lì, perché non può
+    più vincere: quando il suo tempo, più i passi che le mancano al ritmo dei
+    passi fatti, lo supera. Dopo il primo passo di una fase, che paga il
+    riscaldamento, i passi mancanti contano la metà del suo tempo.
     Un errore che nessun profilo aggira (un file del modello che non si
     legge, un'opzione sbagliata) chiude la calibrazione con quell'errore.
 
@@ -2773,10 +2781,11 @@ sincronizzazioni future.
     `--calibration-file`, e l'esecuzione dopo le riusa senza prove finché non
     cambiano la build del motore, i device, la RAM totale, i file del modello
     (percorso, dimensione e data), la forma della richiesta e le opzioni del
-    contesto. I passi e il limite non contano: la scelta si rifà dai numeri
-    salvati, così le stesse misure servono a 20 passi e a 30. `--recalibrate`
-    misura di nuovo; conviene dopo aver aperto o chiuso un'applicazione che
-    tiene molta memoria. Se un'esecuzione dopo una calibrazione esaurisce la
+    contesto. I passi non contano: la scelta si rifà dai numeri salvati, così
+    le stesse misure servono a 20 passi e a 30; `--memory-guard`, che fa anche
+    da limite, è un'opzione del contesto, e con un altro valore si rifanno le
+    prove. `--recalibrate` misura di nuovo; conviene dopo aver aperto o
+    chiuso un'applicazione che tiene molta memoria. Se un'esecuzione dopo una calibrazione esaurisce la
     memoria, o un backend fallisce, le misure di quella richiesta si
     dimenticano e la volta dopo si misura di nuovo. `sd-server` calibra
     all'avvio sulla sua richiesta di default, e il profilo scelto diventa la
@@ -2787,16 +2796,38 @@ sincronizzazioni future.
     la libreria non cambia. Dettagli in
     [performance.md](./guides/performance.md#measure-instead-of-estimate---profile-calibrate).
 
-    Provato qui: `test/calibration_test.cpp` passa i suoi 64 controlli con un
-    motore finto, e tre errori messi apposta nel codice (nessuna tolleranza
-    del 3%, profili uguali non saltati, prove lente non fermate) vengono presi
-    ognuno dal suo controllo; `test/calibration_e2e.py` passa i suoi 19
+    Provato qui: `test/calibration_test.cpp` passa i suoi 68 controlli con un
+    motore finto, e sette errori messi apposta nel codice vengono presi
+    ognuno dal suo controllo: nessuna tolleranza del 3%, profili uguali non
+    saltati, prove lente non fermate, nessuna tolleranza di 2 punti sul
+    picco, i 2 punti esatti esclusi, il primo passo contato per intero,
+    nessuna stima dei passi mancanti; `test/calibration_e2e.py` passa i suoi 18
     controlli con `sd-cli` e `sd-server` veri e il modello sintetico, in circa
     3 minuti, e da ora gira nei Fork tests. Con il modello sintetico, 64x64 e
     20 passi sulla CPU, la calibrazione ha stimato "circa 36 s" e
-    l'esecuzione vera ha richiesto 36,4 s. **Non provato**: GPU vere (sulla
-    macchina dei test c'è solo la CPU, dove il modello sta largo e si prova
-    solo `max`) e Windows.
+    l'esecuzione vera ha richiesto 36,4 s. Sulla macchina dei test c'è solo
+    la CPU, dove il modello sta largo e si prova solo `max`.
+
+    Provato su una GPU vera, su Windows, il 12 dicembre 2026, con
+    `scripts/prova_calibrazione.ps1`: tre esecuzioni della stessa richiesta,
+    con `auto`, con `calibrate` che misura e con `calibrate` che riusa le
+    misure, e un riepilogo con i tempi, la memoria della GPU letta da
+    `nvidia-smi` e le scelte. Portatile con RTX 3060 Laptop da 6 GB e 16 GB di
+    RAM, di cui 6,5 GiB liberi alla partenza; zip CUDA + Vulkan del commit
+    b8b399e; Pony Diffusion V6 XL (6,5 GiB) con il VAE sdxl-vae-fp16-fix,
+    1024x1024 e 25 passi. `auto` ha scelto `lite`: 283,5 s. La calibrazione ha
+    provato `lite` (11,76 s a passo), `lite+offload` (6,45 s), `lite-hybrid`
+    (9,38 s) e `lite-disk` (9,42 s), e ha fermato `lite-cpu` dopo 192,5 s. Con
+    tutti la RAM è arrivata al 94-95%, perché le altre applicazioni ne
+    tenevano già più di metà: nessun profilo è rimasto sotto il 90%, e ha
+    vinto il picco più basso, `lite-disk` (93,7%). Il riuso con `lite-disk` ha
+    richiesto 216,8 s, contro una stima di circa 242 s: il 24% meno di
+    `auto`. `lite+offload` sarebbe stato il più veloce (circa 171 s stimati),
+    con un picco di RAM più alto di meno di un punto (94,6%). L'esecuzione che
+    ha misurato, prove comprese, è durata 614,9 s. Da questa prova vengono le
+    due regole descritte sopra, i picchi entro 2 punti e la stima dei passi
+    mancanti: con le stesse misure vince `lite+offload`, e `lite-cpu` si
+    ferma circa un minuto prima, verso i 130 s invece che a 192,5 s.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -2807,11 +2838,10 @@ stessa GPU (scenari in [convivenza_applicazioni.md](./convivenza_applicazioni.md
 sezione 5), prova di `termico.py` su una GPU NVIDIA reale e su Windows e del
 guardiano della guida sugli agenti con una GPU vera sotto carico, test su
 CUDA/Vulkan e su Windows (il ramo Windows della
-memoria di sistema è stato solo controllato nella sintassi), prova della salute
+memoria di sistema ha girato solo nella calibrazione della voce 29), prova della salute
 dei device (voce 26) su GPU vere, con uno split a livelli fra la scheda
 discreta e la GPU integrata e `termico.py --segnala` su una NVIDIA reale,
 taratura dei valori della salute dei device, taratura delle
-soglie di `--profile auto` e dei preset della sezione 3.6, prova di
-`--profile calibrate` su una GPU vera dove il modello non sta (voce 29), e il livello di
+soglie di `--profile auto` e dei preset della sezione 3.6, e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).
