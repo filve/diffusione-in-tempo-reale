@@ -344,8 +344,10 @@ The profiles tried follow the same estimate as `auto`:
 When none of them stays under the limit (or they run out of memory), the lighter
 levels of the [server ladder](#more-levels-for-the-server) are tried one at a time
 down to `lite-cpu`, at most six trials in all; without a GPU the ladder stops at
-`lite-disk`. Options given on the command line win, as with every profile, and a
-profile they make identical to one already tried is skipped.
+`lite-disk`. If none stays under the limit even then, the fastest of those whose peak
+is within 2 points of the lowest is kept: so small a difference can come from the
+other programs alone. Options given on the command line win, as with every profile,
+and a profile they make identical to one already tried is skipped.
 
 A trial is the request as given (the same size, frames, images and LoRAs) with one
 image and at most 4 steps; a request of 4 steps or fewer runs whole. The model files
@@ -354,8 +356,11 @@ trial finds them in the cache of the system and none is slowed by the disk alone
 The time of the whole request is the time of the trial plus the missing steps at the
 median pace of the trial, leaving out the first step of each pass, which pays for
 the warm-up; a profile up to 3% slower wins when its memory peak is lower. A trial
-that has already taken longer than the whole request takes with the fastest profile
-so far is stopped, since it can no longer win. A failure that no profile gets around
+is stopped as soon as it is bound to take longer than the whole request takes with
+the fastest profile so far, since it can no longer win: when its time, plus the steps
+it still has to run at the pace of its steps so far, passes that. After the first step
+of a pass, which pays for the warm-up, the steps still to run count at half its time.
+A failure that no profile gets around
 (a model file that cannot be read, an invalid option) ends the calibration with that
 error.
 
@@ -409,10 +414,11 @@ other programs, an SDXL checkpoint of 6.5 GiB at 1024x1024 and 25 steps:
 calibration: lite-disk, the one with the lowest memory peak: no profile stayed under 90% of the memory
 ```
 
-Every profile took the RAM over 90%, so the lowest peak won; `lite+offload` was faster
-with a peak less than one point higher. The run with `lite-disk` then took 216.8 s,
-against 283.5 s with `lite`, the choice of `auto`. The run that measured took 615 s,
-trials included.
+Every profile took the RAM over 90%, and that build kept the lowest peak: the run with
+`lite-disk` then took 216.8 s, against 283.5 s with `lite`, the choice of `auto`. The
+run that measured took 615 s, trials included. With the rules described above, the same
+measurements give `lite+offload`, about 171 s, whose peak is less than one point
+higher, and `lite-cpu` stops about a minute earlier, at about 130 s instead of 192.5 s.
 
 On Windows, `scripts/prova_calibrazione.ps1` (also in the CUDA + Vulkan zip of the
 releases) runs one request with `auto`, with `calibrate --recalibrate` and with the

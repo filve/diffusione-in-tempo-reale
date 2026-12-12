@@ -338,6 +338,14 @@ int main() {
         std::vector<Trial> over = {trial("max", true, 30, 2.0, 97, 50), trial("balanced", true, 40, 2.0, 50, 93)};
         choice                  = sd_calibration::choose(over, 20, 90);
         CHECK(choice.index == 1 && !choice.within_limit, "choice: when none stays under the limit, the lowest peak");
+        // A laptop where other programs held half of the RAM: every configuration took it near 95%.
+        std::vector<Trial> busy = {trial("lite", true, 51.3, 11.76, 83.8, 94.7), trial("lite+offload", true, 35.7, 6.45, 83.2, 94.6),
+                                   trial("lite-hybrid", true, 46.0, 9.38, 81.6, 94.9), trial("lite-disk", true, 44.1, 9.42, 81.4, 93.7)};
+        choice                  = sd_calibration::choose(busy, 25, 90);
+        CHECK(choice.index == 1 && !choice.within_limit,
+              "choice: over the limit, peaks within 2 points of the lowest count as equal and the fastest wins");
+        std::vector<Trial> edge = {trial("max", true, 30, 2.0, 50, 95), trial("balanced", true, 40, 2.0, 50, 93)};
+        CHECK(sd_calibration::choose(edge, 20, 90).index == 0, "choice: a peak exactly 2 points above the lowest still counts as equal");
         std::vector<Trial> none = {trial("max", false, 30, 2.0, 50, 50), trial("balanced", false, 30, 2.0, 50, 50)};
         CHECK(sd_calibration::choose(none, 20, 90).index == -1, "choice: none when every trial failed");
     }
@@ -466,6 +474,21 @@ int main() {
         CHECK(!outcome.trials[3].ok && outcome.trials[3].error == SD_ERROR_CANCELLED,
               "calibrate: a trial that already took longer than the whole request with the fastest profile is stopped");
         CHECK(!sd_calibration::describe(outcome, quiet_settings("")).empty(), "calibrate: there is a report");
+    }
+    {
+        Parsed p({"-m", "model.safetensors"});
+        FakeEngine engine;
+        engine.machine = resources(10, 8, 5.5);
+        FakeRun fast, hopeless, warm, rest;
+        hopeless.steps = {30, 30, 30, 30};
+        warm.steps     = {16, 4, 4, 4};
+        engine.script  = {fast, hopeless, warm, rest};
+        const sd_calibration::Outcome outcome =
+            sd_calibration::calibrate(p.ctx, p.gen, {{"name", "hopeless"}}, quiet_settings(""), engine.hooks());
+        CHECK(outcome.trials.size() >= 3 && outcome.trials[1].error == SD_ERROR_CANCELLED && near(outcome.trials[1].seconds, 40),
+              "calibrate: a trial bound to take longer than the whole request with the fastest profile stops after its first step");
+        CHECK(outcome.trials.size() >= 3 && outcome.trials[2].ok,
+              "calibrate: a slow first step, which pays the warm-up, does not stop a trial by itself");
     }
     {
         Parsed p({"-m", "model.safetensors"});

@@ -2671,7 +2671,10 @@ sincronizzazioni future.
     `--offload-to-cpu`) e `lite-hybrid` (l'encoder di testo sulla CPU), e
     `lite-disk` se non sta nemmeno in RAM. Se nessuno resta sotto il limite,
     o finiscono la memoria, si scende ai livelli più leggeri fino a
-    `lite-cpu`, al massimo sei prove.
+    `lite-cpu`, al massimo sei prove. Se nemmeno così uno resta sotto il
+    limite, vince il più veloce fra quelli con il picco entro 2 punti dal più
+    basso: una differenza così piccola può venire dalle sole altre
+    applicazioni.
 
     Una prova è la richiesta vera (stessa dimensione, fotogrammi, immagini e
     LoRA) con un'immagine sola e al massimo 4 passi. Prima delle prove i file
@@ -2680,8 +2683,11 @@ sincronizzazioni future.
     richiesta intera si stima dalla prova più i passi mancanti al ritmo del
     passo mediano, senza il primo passo di ogni fase che paga il
     riscaldamento; un profilo fino al 3% più lento vince se usa meno memoria.
-    Una prova che ha già superato il tempo dell'intera richiesta con il
-    profilo più veloce fin lì viene fermata, perché non può più vincere.
+    Una prova viene fermata appena è destinata a superare il tempo
+    dell'intera richiesta con il profilo più veloce fin lì, perché non può
+    più vincere: quando il suo tempo, più i passi che le mancano al ritmo dei
+    passi fatti, lo supera. Dopo il primo passo di una fase, che paga il
+    riscaldamento, i passi mancanti contano la metà del suo tempo.
     Un errore che nessun profilo aggira (un file del modello che non si
     legge, un'opzione sbagliata) chiude la calibrazione con quell'errore.
 
@@ -2706,10 +2712,12 @@ sincronizzazioni future.
     la libreria non cambia. Dettagli in
     [performance.md](./guides/performance.md#measure-instead-of-estimate---profile-calibrate).
 
-    Provato qui: `test/calibration_test.cpp` passa i suoi 64 controlli con un
-    motore finto, e tre errori messi apposta nel codice (nessuna tolleranza
-    del 3%, profili uguali non saltati, prove lente non fermate) vengono presi
-    ognuno dal suo controllo; `test/calibration_e2e.py` passa i suoi 19
+    Provato qui: `test/calibration_test.cpp` passa i suoi 68 controlli con un
+    motore finto, e sette errori messi apposta nel codice vengono presi
+    ognuno dal suo controllo: nessuna tolleranza del 3%, profili uguali non
+    saltati, prove lente non fermate, nessuna tolleranza di 2 punti sul
+    picco, i 2 punti esatti esclusi, il primo passo contato per intero,
+    nessuna stima dei passi mancanti; `test/calibration_e2e.py` passa i suoi 19
     controlli con `sd-cli` e `sd-server` veri e il modello sintetico, in circa
     3 minuti, e da ora gira nei Fork tests. Con il modello sintetico, 64x64 e
     20 passi sulla CPU, la calibrazione ha stimato "circa 36 s" e
@@ -2732,7 +2740,10 @@ sincronizzazioni future.
     richiesto 216,8 s, contro una stima di circa 242 s: il 24% meno di
     `auto`. `lite+offload` sarebbe stato il più veloce (circa 171 s stimati),
     con un picco di RAM più alto di meno di un punto (94,6%). L'esecuzione che
-    ha misurato, prove comprese, è durata 614,9 s.
+    ha misurato, prove comprese, è durata 614,9 s. Da questa prova vengono le
+    due regole descritte sopra, i picchi entro 2 punti e la stima dei passi
+    mancanti: con le stesse misure vince `lite+offload`, e `lite-cpu` si
+    ferma circa un minuto prima, verso i 130 s invece che a 192,5 s.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
