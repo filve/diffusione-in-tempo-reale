@@ -700,9 +700,20 @@ static void sd_log_dispatch(sd_log_level_t level, const std::string& origin, con
     console_output().write_log(ConsoleLog{level, std::move(message), {}});
 }
 
+static thread_local bool verbose_to_debug = false;
+
+sd::ScopedVerboseToDebug::ScopedVerboseToDebug()
+    : previous_(std::exchange(verbose_to_debug, true)) {}
+
+sd::ScopedVerboseToDebug::~ScopedVerboseToDebug() {
+    verbose_to_debug = previous_;
+}
+
 // The error reasons are kept per thread, so they are noted here, on the thread that logs, before the
 // output thread delivers the line.
 void log_printf(sd_log_level_t level, const char* file, int line, const char* format, ...) {
+    if (level == SD_LOG_VERBOSE && verbose_to_debug)
+        level = SD_LOG_DEBUG;
     va_list args;
     va_start(args, format);
     std::string message = sd_vformat(format, args);
