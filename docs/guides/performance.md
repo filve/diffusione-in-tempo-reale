@@ -160,7 +160,12 @@ without `--vae-tiling`. Supported video VAEs first try temporal tiling; spatial
 retries use at most 256-pixel tiles initially and then halve the effective tile
 dimensions down to the minimum size. Each spatial retry must reduce the effective
 tile size. These runtime adjustments do not change the caller's parameters.
-Execution failures are not retried, and encoding has no automatic OOM retry.
+Execution failures are not retried. Encoding retries the same way, with spatial
+tiles only. While a smaller tile is still possible, an attempt whose device memory
+estimate exceeds the free device memory fails before allocating and goes straight
+to the retry: on Windows the driver would otherwise place the allocation in shared
+system memory, which is slow and can abort the process later. The last attempt,
+with the smallest tiles, still tries the allocation.
 
 `--temporal-tiling` remains independent of spatial tiling. The original MiniMax-H3
 video VAE uses spatial tiling (256x256 pixels and 25% overlap by default) and its own

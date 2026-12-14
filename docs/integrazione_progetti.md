@@ -25,6 +25,7 @@ controllato:
 | Rilevamento device | `sd_get_device_count()` / `sd_get_device_info()` elencano CPU, GPU e acceleratori con tipo e memoria, prima di caricare un modello | sempre disponibile |
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
+| Tasselli automatici | decodifica e codifica VAE passano a tasselli più piccoli prima di un'allocazione che la stima dice non starci nella memoria del device, invece di tentarla (su Windows finiva nella memoria condivisa e poteva chiudere il processo); `--vae-tiling` li chiede da subito | **attivo** |
 | Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
 | Errori classificati e memoria di sistema | dopo un fallimento `sd_get_last_error_code()` dà un codice (memoria esaurita, file del modello, backend, ...) e il motivo; `sd_get_system_memory()` riporta RAM totale, disponibile e del processo | sempre disponibile |
@@ -40,6 +41,7 @@ controllato:
 L'unico cambio di comportamento predefinito rispetto a upstream è il fallback
 CPU (prima un backend non disponibile causava un errore). Si disattiva con
 `disable_backend_fallback = true` (API) o `--disable-backend-fallback` (CLI).
+I tasselli automatici intervengono solo dove upstream esaurirebbe la memoria.
 
 ## 2. Installazione
 
@@ -2828,6 +2830,40 @@ sincronizzazioni future.
     due regole descritte sopra, i picchi entro 2 punti e la stima dei passi
     mancanti: con le stesse misure vince `lite+offload`, e `lite-cpu` si
     ferma circa un minuto prima, verso i 130 s invece che a 192,5 s.
+30. **I tasselli partono prima che la memoria finisca** — la decodifica VAE
+    aveva già un piano B a tasselli, ma scattava solo dopo un'allocazione
+    fallita in modo pulito. Quando la stima superava la memoria libera del
+    device, il motore tentava lo stesso ("Continuing with the backend
+    allocation"): su Windows il driver NVIDIA mette l'allocazione nella
+    memoria condivisa, lenta, e un'allocazione successiva può chiudere il
+    processo (`CUDA error: out of memory` in `cuMemSetAccess`). È successo
+    il 13 dicembre 2026 con un secondo passaggio a 2688x1536 su una RTX
+    3060 Laptop da 6 GB: la decodifica finale chiedeva 12,2 GB con 4,1 GB
+    liberi. La codifica, che il secondo passaggio usa per riportare
+    l'immagine ingrandita nel latente, non aveva nessun piano B, e nella
+    stessa prova ha impiegato 44 s nella memoria condivisa. Ora un
+    tentativo che ha ancora tasselli più piccoli davanti è "recuperabile":
+    il controllo preventivo lo fa fallire prima dell'allocazione quando la
+    stima supera la memoria libera (`src/weights/residency_capacity.cpp`),
+    e decodifica e codifica riprovano dimezzando i tasselli fino a 4x4
+    latenti (`src/dgl/models/vae.cpp`, `src/dgl/models/vae_tile_retry.*`,
+    `src/core/backend_fit.*`). L'ultimo tentativo, con i tasselli più
+    piccoli, prova l'allocazione come prima. La stessa regola vale per le
+    richieste recuperabili che c'erano già: i tasselli di token, e
+    l'unione delle LoRA a gruppi di più tensori; un gruppo di un tensore
+    solo non ha un tentativo più leggero e prova l'allocazione come prima
+    (`src/model/adapter/lora_merge.cpp`). `--vae-tiling` resta per
+    chiedere i tasselli da subito.
+
+    Provato qui: `test/memory_guard_engine_test.cpp` (una richiesta
+    recuperabile a cui manca la memoria del device fallisce prima
+    dell'allocazione, dopo aver liberato quello che può; una senza piano B
+    prova ancora l'allocazione) e il nuovo `test/vae_tile_retry_test.cpp`
+    (quali tentativi hanno ancora tasselli più piccoli davanti, e con quali
+    tasselli riprova una codifica rimasta senza memoria). Un secondo
+    passaggio sulla CPU con il modello sintetico passa dalla codifica come
+    prima. Sulla CPU il controllo preventivo non c'è: la prova vera è sulla
+    GPU, con il secondo passaggio senza `--vae-tiling`.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -2842,6 +2878,7 @@ memoria di sistema ha girato solo nella calibrazione della voce 29), prova della
 dei device (voce 26) su GPU vere, con uno split a livelli fra la scheda
 discreta e la GPU integrata e `termico.py --segnala` su una NVIDIA reale,
 taratura dei valori della salute dei device, taratura delle
-soglie di `--profile auto` e dei preset della sezione 3.6, e il livello di
+soglie di `--profile auto` e dei preset della sezione 3.6, prova dei tasselli
+automatici (voce 30) su una GPU vera con poca memoria, e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).

@@ -9,6 +9,7 @@
 #include "dgl/diagnostic.h"
 #include "dgl/models/component_builders.h"
 #include "dgl/models/component_sources.h"
+#include "dgl/models/vae_tile_retry.h"
 #include "dgl/run_events.h"
 #include "model/vae/auto_encoder_kl.hpp"
 #include "model/vae/ltx_vae.hpp"
@@ -154,7 +155,7 @@ namespace sd::dgl::models {
             }
         }
         first_stage_model->clear_device_memory_error();
-        auto latents = first_stage_model->encode(n_threads, *input, vae_tiling_params, circular_x, circular_y);
+        auto latents = encode_with_tile_retry(*first_stage_model, n_threads, *input, vae_tiling_params, circular_x, circular_y);
         if (latents.empty()) {
             const auto& error = first_stage_model->device_memory_error();
             if (!error.empty()) {
@@ -194,6 +195,7 @@ namespace sd::dgl::models {
                                                    latents.shape()[0], latents.shape()[1])) {
                 break;
             }
+            RecoverableCapacity recoverable(*first_stage_model, sd::backend_fit::vae_tiles_can_shrink(tiling_params, prefer_temporal_tiling, tile_size_w, tile_size_h));
             auto decoded = first_stage_model->decode(n_threads, latents, tiling_params, decode_video, circular_x, circular_y);
             if (sd_version_is_minimax_h3_image(version()) && !decoded.empty() && decoded.dim() == 5) {
                 decoded = decoded.squeeze(2);

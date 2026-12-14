@@ -102,6 +102,13 @@ static bool run(sd::weights::Residency& residency, ggml_backend_t backend, size_
            sd::AllocStatus::Success;
 }
 
+// A request whose caller has a lighter attempt ready, such as smaller VAE tiles.
+static bool run_recoverable(sd::weights::Residency& residency, ggml_backend_t backend) {
+    auto request        = request_on(backend);
+    request.recoverable = true;
+    return residency.reserve_compute_backend_capacity(request, {}, {}, {}, nullptr) == sd::AllocStatus::Success;
+}
+
 int main() {
     ggml_backend_t backend = ggml_backend_cpu_init();
     if (backend == nullptr) {
@@ -150,6 +157,14 @@ int main() {
         const bool ok        = run(residency, backend);
         check(ok && residency.evicted == residency.blocks && residency.unreachable_calls == 0,
               "a request short only of the device estimate goes on to the allocation, without a guard warning");
+    }
+    {
+        ScriptedGuard residency;
+        residency.fits_after = 99;
+        const bool ok        = run_recoverable(residency, backend);
+        check(!ok && residency.evicted == residency.blocks && residency.unreachable_calls == 0,
+              "a recoverable request short of the device estimate fails before the allocation, after freeing what it "
+              "can, so its caller retries lighter instead of spilling into shared memory");
     }
     // The real guard on the CPU, where system RAM stands in for device memory. A pending allocation as large as the
     // address space keeps the usage over any threshold.

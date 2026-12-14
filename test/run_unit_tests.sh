@@ -84,6 +84,7 @@ run calibration_test "c++ -std=c++17 -O1 -Iexamples -Iinclude -Ithirdparty -Isrc
 run server_recovery_test "c++ -std=c++17 -O1 -Iexamples -Iexamples/server -Iinclude -Ithirdparty -Isrc test/server_recovery_test.cpp examples/server/recovery.cpp $EX $LIBS -o $T/server_recovery_test"
 run api_robustness "c++ -std=c++17 -g -fsanitize=address,undefined -Iinclude test/api_robustness.cpp $LIBS -o $T/api_robustness"
 run memory_guard_engine_test "c++ $FL test/memory_guard_engine_test.cpp $LIBS -o $T/memory_guard_engine_test"
+run vae_tile_retry_test "c++ $FL test/vae_tile_retry_test.cpp $LIBS -o $T/vae_tile_retry_test"
 run layer_split_fill_test "c++ $FL test/layer_split_fill_test.cpp $LIBS -o $T/layer_split_fill_test"
 run device_health_test "c++ $FL test/device_health_test.cpp $LIBS -o $T/device_health_test"
 run device_health_option_test "c++ -std=c++17 -O1 -Iexamples -Iinclude -Ithirdparty -Isrc test/device_health_option_test.cpp $EX $LIBS -o $T/device_health_option_test"
