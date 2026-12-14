@@ -6,6 +6,7 @@
 #include <random>
 
 #include "api/generation_program.h"
+#include "api/resolution_plan.h"
 #include "api/result.h"
 #include "api/tensor.h"
 #include "core/backend_fit.h"
@@ -249,7 +250,8 @@ namespace sd::api {
             config.image.sample_params.sample_steps = *sampling.default_sample_steps;
         if (sampling.default_txt_cfg && !is_set(snapshot.get(), "sample.guidance.txt_cfg"))
             config.image.sample_params.guidance.txt_cfg = *sampling.default_txt_cfg;
-        const sd::guard::StepGuardScope step_guard(sd::guard::step_guard_settings(config.image.step_guard, !config.image.init_image.data && !config.image.mask_image.data));
+        apply_resolution_plan(context.model.definition(context), snapshot.get(), config.image);
+        const sd::guard::StepGuardScope step_guard(sd::guard::step_guard_settings(config.image.step_guard, !config.image.init_image.data && !config.image.mask_image.data && !config.image.ref_images_count));
         const auto seed = resolved_seed(config.image.seed);
         auto result     = std::make_unique<sd_result_t>();
         for (int i = 0; i < config.image.batch_count; ++i) {

@@ -82,6 +82,7 @@ A generation that cannot be served is answered the same way by all three API fam
 | `503 Service Unavailable` | `busy` | The model was in use. |
 | `503 Service Unavailable` | `halted` | The guardian has stopped all work: a component is reported critical, or device health excludes every compute device (see [Device health and the guardian](#device-health-and-the-guardian)). A generation that was running when the server halted ends the same way. |
 | `400 Bad Request` | `invalid_argument` | The request cannot be generated as it is (for example a size the model cannot handle). Retrying it unchanged will not help. |
+| `422 Unprocessable Content` | `step_guard` | [The step guard](../../docs/guides/performance.md#stop-runs-that-can-only-end-badly---step-guard) stopped the generation, because it could only end as a black or flat picture. Retrying it unchanged will not help: the message says what to change, and `"step_guard": "warn"` lets it finish. |
 | `500 Internal Server Error` | `model_file`, `backend`, `generation_failed` | A model file could not be read, a compute device failed, or the generation failed without a more specific reason. |
 
 The body is a JSON object, and a `503` with one of the codes above also carries a `Retry-After` header (the `503`
@@ -401,8 +402,10 @@ High-noise steps and `moe_boundary` apply only when a high-noise stage is loaded
 The shared scheduler and flow-shift aliases still apply to single-stage models.
 `vace_strength` applies only to VACE models.
 Actual control-frame inputs still require VACE.
-`step_guard` is `on` (default), `warn` or `off`; a job it stops fails with the
-code `step_guard` (HTTP 422 on the synchronous routes), see
+`step_guard` is `on` (default), `warn` or `off`. With `on`, an image request far
+above the model's native size is composed at that size and reaches the size
+asked with a second pass, and a job it stops fails with the code `step_guard`
+(HTTP 422 on the synchronous routes), see
 [the step guard](../../docs/guides/performance.md#stop-runs-that-can-only-end-badly---step-guard).
 
 These declarations govern the Web UI and advertised capabilities, not API
@@ -1820,7 +1823,7 @@ Example failed job:
 ```
 
 `error.code` is `generation_failed` when the cause is not known, or one of `out_of_memory`, `model_file`,
-`backend`, `invalid_argument`, `busy` or `unavailable` (see [Failures and recovery](#failures-and-recovery)).
+`backend`, `invalid_argument`, `step_guard`, `busy` or `unavailable` (see [Failures and recovery](#failures-and-recovery)).
 A job that failed for lack of memory has already been tried on every lighter profile the server could use.
 
 ### Cancelled Result

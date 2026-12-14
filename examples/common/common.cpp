@@ -1355,8 +1355,10 @@ ArgOptions SDGenerationParams::get_options() {
          &hires_upscaler},
         {"",
          "--step-guard",
-         "watches every sampling step: on (default) stops a run whose prediction turns invalid (NaN) or keeps "
-         "no contrast, and warns when a step is much slower than the others; warn only reports; off turns it off",
+         "on (default): a text to image request far above the model's native size is composed at that size and "
+         "brought to the size asked with a second pass, a run whose prediction turns invalid (NaN) or keeps no "
+         "contrast is stopped, and a step much slower than the others gives a warning; warn only reports and "
+         "suggests the options; off turns it off",
          0,
          &step_guard},
         {"",

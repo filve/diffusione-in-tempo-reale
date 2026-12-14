@@ -26,7 +26,7 @@ controllato:
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
 | Tasselli automatici | decodifica e codifica VAE passano a tasselli più piccoli prima di un'allocazione che la stima dice non starci nella memoria del device, invece di tentarla (su Windows finiva nella memoria condivisa e poteva chiudere il processo); `--vae-tiling` li chiede da subito | **attivo** |
-| Guardiano dei passi | durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
+| Guardiano dei passi | prima di partire, una txt2img molto sopra la misura su cui è addestrato il modello (per SDXL oltre 1,5 volte i pixel di 1024x1024) viene composta alla misura nativa, con le stesse proporzioni, e portata a quella chiesta con un secondo passaggio (voce 32). Durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
 | Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
 | Errori classificati e memoria di sistema | dopo un fallimento `sd_get_last_error_code()` dà un codice (memoria esaurita, file del modello, backend, ...) e il motivo; `sd_get_system_memory()` riporta RAM totale, disponibile e del processo | sempre disponibile |
@@ -43,8 +43,9 @@ Rispetto a upstream cambiano due comportamenti predefiniti. Il primo è il
 fallback CPU (prima un backend non disponibile causava un errore): si
 disattiva con `disable_backend_fallback = true` (API) o
 `--disable-backend-fallback` (CLI). Il secondo è il guardiano dei passi: una
-generazione che può finire solo male si ferma con un errore invece di
-consegnare un'immagine rovinata. Si disattiva con l'opzione `step_guard` a
+txt2img molto sopra la misura nativa del modello passa da un secondo
+passaggio, e una generazione che può finire solo male si ferma con un errore
+invece di consegnare un'immagine rovinata. Si disattiva con l'opzione `step_guard` a
 `off` (API, `sd_opt_set_string`), `--step-guard off` (CLI) o
 `"step_guard": "off"` nella richiesta al server; con `warn` la generazione
 finisce e il guardiano si limita ad avvisare. I tasselli automatici
@@ -2890,9 +2891,9 @@ sincronizzazioni future.
     - in una txt2img di almeno 8 passi, dal 40% dei passi in poi, tre passi di
       fila con un contrasto sotto 12 fermano la generazione. Il contrasto è la
       deviazione standard dei colori dell'anteprima rapida della previsione
-      (la stessa di `--preview proj`), da 0 a 255. img2img, inpaint e video
-      non si giudicano sul contrasto, perché lì un'immagine uniforme può
-      essere quella giusta;
+      (la stessa di `--preview proj`), da 0 a 255. img2img, inpaint, modifiche
+      con immagini di riferimento e video non si giudicano sul contrasto,
+      perché lì un'immagine uniforme può essere quella giusta;
     - un passo che dura almeno tre volte la mediana dei passi prima, e almeno
       2 secondi di più, dà un avviso con il tempo che resta; il primo passo,
       che paga il riscaldamento, non conta. Non ferma niente: di solito vuol
@@ -2932,6 +2933,54 @@ sincronizzazioni future.
     `test/server_recovery_test.cpp` controlla il `422` e che il server non
     segni un guasto: con il codice del server di prima i due controlli nuovi
     falliscono.
+32. **Il guardiano di partenza** — una txt2img molto sopra la misura su cui è
+    addestrato il modello perde la composizione. SDXL e Pony hanno imparato a
+    comporre intorno a 1 megapixel; a 3840x2160 (8 megapixel) compongono come
+    se fossero tante immagini piccole: soggetti ripetuti, una scena che si
+    allontana dal prompt, oppure la superficie piatta della voce 31. Ora,
+    prima di costruire il programma, `generate_images` chiama
+    `apply_resolution_plan` (`src/api/resolution_plan.*`): sopra 1,5 volte i
+    pixel nativi (512x512 per SD 1.x, 768x768 per SD 2.x, 1024x1024 per SDXL
+    e SD3, 1328x1328 per Qwen Image; per Flux e Chroma sopra il doppio di
+    1024x1024) la richiesta si compone alla misura nativa, con le stesse
+    proporzioni e sul multiplo del modello, e arriva a quella chiesta con il
+    secondo passaggio che il motore ha già (`--hires`): Lanczos, forza 0,45,
+    il 60% dei passi. 3840x2160 su Pony parte da 1344x768, una delle misure
+    su cui è addestrato SDXL, e fa 15 passi di secondo passaggio su 25. La
+    composizione si decide nel primo passaggio; il secondo tiene soggetto,
+    posa e inquadratura e ridisegna i dettagli. Una riga del log dice cosa è
+    successo e che `--step-guard off` lascia la richiesta com'è.
+
+    Restano come sono img2img e inpaint, le modifiche con immagini di
+    riferimento, le richieste con un'immagine di controllo, quelle che
+    chiedono già `--hires`, le famiglie che il guardiano non conosce (fra
+    cui Anima, Z-Image, i modelli Flux di controllo e quelli senza VAE) e i
+    valori del secondo passaggio che chi chiama ha dato (`--hires-upscaler`,
+    `--hires-steps`, `--hires-denoising-strength`). Con `--step-guard warn`
+    la richiesta va com'è e il log suggerisce le opzioni; con `off` niente.
+    Oltre 4 volte di ingrandimento il log consiglia un modello di upscaling.
+    Con `--cfg-scale 1` o meno, SD 1.x, SD 2.x, SDXL e SD3 hanno un avviso,
+    perché la guida di cui hanno bisogno è spenta (i modelli fatti per
+    quella guida, come Turbo, Lightning, LCM e DMD, possono ignorarlo).
+    Nello stesso cambio il contrasto della voce 31 non si giudica più nelle
+    modifiche con immagini di riferimento.
+
+    Provato qui: `test/resolution_plan_test.cpp` (27 controlli, senza modello
+    né GPU, anche sul piano applicato alla richiesta con la definizione vera
+    di SDXL; ventuno errori messi apposta nel piano, uno alla volta, vengono
+    presi tutti) e due controlli nuovi in `test/step_guard_e2e.py`: una
+    640x640 con il modello sintetico SD 1.x si compone a 512x512 e arriva a
+    640x640 con il secondo passaggio, tenendo l'upscaler dato da riga di
+    comando, e `--cfg-scale 1` dà l'avviso senza fermare niente. Senza la riga
+    in `generation.cpp` i due controlli falliscono, con la riga passano tutti.
+    Un terzo controllo nuovo, per la voce 31, prova che una richiesta
+    sincrona (`/sdapi/v1/txt2img`) fermata dal guardiano riceve `422` con il
+    codice `step_guard`, come dicono ora le tabelle degli errori di
+    `examples/server/api.md` e di [convivenza_applicazioni.md](./convivenza_applicazioni.md).
+    Sulla GPU la stessa ricetta si può già provare con la release attuale,
+    scrivendo le opzioni a mano (`-W 1344 -H 768 --hires --hires-width 3840
+    --hires-height 2160 --hires-upscaler Lanczos --hires-steps 15
+    --hires-denoising-strength 0.45`).
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -2948,7 +2997,8 @@ discreta e la GPU integrata e `termico.py --segnala` su una NVIDIA reale,
 taratura dei valori della salute dei device, taratura delle
 soglie di `--profile auto` e dei preset della sezione 3.6, prova dei tasselli
 automatici (voce 30) su una GPU vera con poca memoria, prova del guardiano dei
-passi (voce 31) con un motore nuovo su una GPU vera (la soglia è tarata lì, ma
-le generazioni si sono fermate davvero solo sulla CPU), e il livello di
+passi e del guardiano di partenza (voci 31 e 32) con un motore nuovo su una GPU
+vera (la soglia è tarata lì, ma le generazioni si sono fermate e ripianificate
+davvero solo sulla CPU), e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).

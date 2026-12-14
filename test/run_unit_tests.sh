@@ -86,6 +86,7 @@ run api_robustness "c++ -std=c++17 -g -fsanitize=address,undefined -Iinclude tes
 run memory_guard_engine_test "c++ $FL test/memory_guard_engine_test.cpp $LIBS -o $T/memory_guard_engine_test"
 run vae_tile_retry_test "c++ $FL test/vae_tile_retry_test.cpp $LIBS -o $T/vae_tile_retry_test"
 run step_guard_test "c++ $FL test/step_guard_test.cpp $LIBS -o $T/step_guard_test"
+run resolution_plan_test "c++ $FL test/resolution_plan_test.cpp $LIBS -o $T/resolution_plan_test"
 run layer_split_fill_test "c++ $FL test/layer_split_fill_test.cpp $LIBS -o $T/layer_split_fill_test"
 run device_health_test "c++ $FL test/device_health_test.cpp $LIBS -o $T/device_health_test"
 run device_health_option_test "c++ -std=c++17 -O1 -Iexamples -Iinclude -Ithirdparty -Isrc test/device_health_option_test.cpp $EX $LIBS -o $T/device_health_option_test"

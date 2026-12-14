@@ -3,8 +3,9 @@
 
 It needs the synthetic SD 1.5 of test/make_sd15_synth.py. The test copies it into a temporary folder and writes
 +inf into the bias of the UNet output there: every prediction of that copy is then NaN or infinite, as with a
-broken model or LoRA. The runs are small (64x64, a few steps), so they take little time on a CPU. The standard
-library is enough.
+broken model or LoRA. Most runs are small (64x64, a few steps), so they take little time on a CPU; one is 640x640,
+for the start of the guard, which brings a request far above the native size there with a second pass. The
+standard library is enough.
 
   python3 test/step_guard_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model /path/to/sd15_synth.safetensors
 
@@ -65,11 +66,21 @@ def grey_png(path, size=64, level=128):
         handle.write(chunk(b"IEND", b""))
 
 
-def run_cli(args, model, out, extra=()):
-    command = [args.cli, "-m", model, "-p", "a test", "-W", "64", "-H", "64", "-s", "1", "-o", out]
+def run_cli(args, model, out, extra=(), size=64):
+    command = [args.cli, "-m", model, "-p", "a test", "-W", str(size), "-H", str(size), "-s", "1", "-o", out]
     command += list(extra) + args.extra
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=args.timeout)
     return result.returncode, result.stdout.decode("utf-8", errors="replace")
+
+
+def png_size(path):
+    if not os.path.exists(path):
+        return None
+    with open(path, "rb") as handle:
+        header = handle.read(24)
+    if header[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return struct.unpack(">II", header[16:24])
 
 
 def guard_lines(output):
@@ -139,6 +150,12 @@ def check_server(args, model, log_path):
             check(status == 200 and health and health.get("status") == "ok",
                   "the stop is not a fault of the server: health stays ok (got %s %s)" %
                   (status, (health or {}).get("status")))
+            status, body = call(url, "POST", "/sdapi/v1/txt2img",
+                                {"prompt": "a test", "width": 64, "height": 64, "steps": 4, "seed": 1},
+                                timeout=args.timeout)
+            check(status == 422 and body and body.get("code") == "step_guard",
+                  "a synchronous request it stops answers 422 with the code step_guard (got %s %s)" %
+                  (status, (body or {}).get("code")))
             job = run_job(url, dict(request, step_guard="off"), args.timeout)
             check(job is not None and job.get("status") == "completed",
                   "the next job, with step_guard off, is served (got %s)" % (job or {}).get("status"))
@@ -199,6 +216,21 @@ def main():
         code, output = run_cli(args, args.model, out,
                                ["--steps", "2", "--hires", "--hires-scale", "2", "--hires-steps", "1"])
         check(code == 0 and not guard_lines(output), "a run with a second pass is not touched (exit %d)" % code)
+
+        # 640x640 is more than 1.5 times the pixels of 512x512, the size SD 1.x is trained for. The latent upscaler
+        # keeps the run short on a CPU, and checks that an upscaler given on the command line stays.
+        if os.path.exists(out):
+            os.remove(out)
+        code, output = run_cli(args, args.model, out, ["--steps", "1", "--hires-upscaler", "Latent"], size=640)
+        lines = guard_lines(output)
+        check(code == 0 and png_size(out) == (640, 640) and
+              any("generating 512x512 and reaching 640x640 with a second pass (latent, 1 step," in line for line in lines),
+              "a request far above the native size is composed at 512x512 and reaches 640x640 with a second pass "
+              "(exit %d, %s, %s)" % (code, png_size(out), lines[:1] or "no step guard line"))
+
+        code, output = run_cli(args, args.model, out, ["--steps", "1", "--cfg-scale", "1"])
+        check(code == 0 and any("--cfg-scale 1.0" in line for line in guard_lines(output)),
+              "--cfg-scale 1 on SD 1.x gives a warning, and the run goes on (exit %d)" % code)
 
         check_server(args, poisoned, os.path.join(work, "server.log"))
 
