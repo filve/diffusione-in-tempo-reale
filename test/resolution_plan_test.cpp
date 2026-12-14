@@ -7,6 +7,7 @@
 //       build/ggml/src/libggml-cpu.a build/ggml/src/libggml-base.a -ldl -lm -fopenmp -pthread \
 //       -o resolution_plan_test
 // Run: ./resolution_plan_test ; exit code 0 = all checks passed.
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -44,7 +45,7 @@ static void check_apply() {
     apply_resolution_plan(*sdxl, options, image);
     check(image.width == 1344 && image.height == 768 && image.hires.enabled && image.hires.target_width == 3840 &&
               image.hires.target_height == 2160 && std::string(image.hires.upscaler) == "lanczos" &&
-              image.hires.steps == 15 && image.hires.denoising_strength == 0.45f,
+              image.hires.steps == 15 && image.hires.denoising_strength > 0.31f && image.hires.denoising_strength < 0.32f,
           "on: 3840x2160 on SDXL becomes 1344x768 with a second pass to 3840x2160");
     auto warned = request(3840, 2160, "warn");
     apply_resolution_plan(*sdxl, options, warned);
@@ -92,9 +93,16 @@ int main() {
           "Chroma is planned like Flux, Flux control models and pixel models are left alone");
 
     auto p = plan_resolution(3840, 2160, 25, 7.f, true, false, 64, native_size(VERSION_SDXL));
-    check(p.planned && p.base_width == 1344 && p.base_height == 768 && p.hires_steps == 15 && p.strength == 0.45f &&
+    check(p.planned && p.base_width == 1344 && p.base_height == 768 && p.hires_steps == 15 &&
+              std::fabs(p.strength - 0.9 / std::sqrt(3840.0 * 2160 / (1344.0 * 768))) < 1e-4 &&
               std::string(p.upscaler) == "lanczos",
-          "3840x2160 on SDXL: 1344x768 first, then 15 steps of a Lanczos second pass at strength 0.45");
+          "3840x2160 on SDXL: 1344x768 first, then 15 steps of a Lanczos second pass at strength 0.32 "
+          "(0.9 over an enlargement of 2.83)");
+    check(plan_resolution(1856, 1856, 25, 7.f, true, false, 64, native_size(VERSION_SDXL)).strength == 0.45f &&
+              plan_resolution(2048, 2048, 25, 7.f, true, false, 64, native_size(VERSION_SDXL)).strength == 0.45f,
+          "up to twice the size the second pass keeps strength 0.45");
+    check(plan_resolution(8192, 4608, 25, 7.f, true, false, 64, native_size(VERSION_SDXL)).strength == 0.25f,
+          "the strength never goes below 0.25");
     check(plan_resolution(2688, 1536, 25, 7.f, true, false, 64, native_size(VERSION_SDXL)).base_width == 1344,
           "2688x1536 on SDXL starts from 1344 too");
     check(!plan_resolution(1536, 1024, 25, 7.f, true, false, 64, native_size(VERSION_SDXL)).planned,

@@ -181,9 +181,11 @@ The step guard is on by default (`--step-guard on`, generation option `step_guar
 Before the run starts, it looks at the size. A model learns to compose a scene at the size it is trained for, and
 a text to image request far above that size tends to lose the composition (repeated subjects, a scene that drifts
 from the prompt) or to come out flat. Such a request is composed at the native size with the same proportions and
-brought to the size asked with a second pass (`--hires`, Lanczos, strength 0.45, 60% of the steps): 3840x2160 on
-SDXL starts from 1344x768. The second pass keeps the subject, the pose and the framing and redraws the details; a
-lower `--hires-denoising-strength` keeps it closer to the first image. The plan applies above 1.5 times the native
+brought to the size asked with a second pass (`--hires`, Lanczos, 60% of the steps). The second pass keeps the
+subject, the pose and the framing and redraws the details. Its strength is 0.45 up to twice the size; above that,
+0.45 lets it redraw too much (on Pony, at 2.8 times, a castle came back with other towers), so the strength is 0.9
+divided by the enlargement, never below 0.25. 3840x2160 on SDXL starts from 1344x768 and gets strength 0.32. A
+lower `--hires-denoising-strength` keeps the result closer to the first image. The plan applies above 1.5 times the native
 pixels (512x512 for SD 1.x, 768x768 for SD 2.x, 1024x1024 for SDXL and SD3, 1328x1328 for Qwen Image) and above
 twice 1024x1024 for Flux and Chroma. Other families, image to image, inpainting, edits with reference images,
 requests with a control image and requests that already ask for `--hires` are left as asked, and second-pass

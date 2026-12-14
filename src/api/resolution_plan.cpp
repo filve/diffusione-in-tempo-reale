@@ -60,6 +60,10 @@ namespace sd::api {
         plan.base_height   = on_multiple(base_height);
         plan.hires_steps   = std::max(1, int(std::lround(0.6 * steps)));
         const double times = std::sqrt(area / (double(plan.base_width) * plan.base_height));
+        // Above twice the size, 0.45 lets the second pass redraw what the first one composed: on Pony at 2.8 times
+        // a castle came back with other towers. The strength shrinks with the enlargement instead.
+        if (times > 2)
+            plan.strength = float(std::max(0.25, 0.9 / times));
         if (times > 4)
             plan.warnings.push_back(sd_format(
                 "step guard: the second pass enlarges %.1f times; above 4 times an upscaler "

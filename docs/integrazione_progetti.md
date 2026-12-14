@@ -26,7 +26,7 @@ controllato:
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
 | Tasselli automatici | decodifica e codifica VAE passano a tasselli più piccoli prima di un'allocazione che la stima dice non starci nella memoria del device, invece di tentarla (su Windows finiva nella memoria condivisa e poteva chiudere il processo); `--vae-tiling` li chiede da subito | **attivo** |
-| Guardiano dei passi | prima di partire, una txt2img molto sopra la misura su cui è addestrato il modello (per SDXL oltre 1,5 volte i pixel di 1024x1024) viene composta alla misura nativa, con le stesse proporzioni, e portata a quella chiesta con un secondo passaggio (voce 32). Durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
+| Guardiano dei passi | prima di partire, una txt2img molto sopra la misura su cui è addestrato il modello (per SDXL oltre 1,5 volte i pixel di 1024x1024) viene composta alla misura nativa, con le stesse proporzioni, e portata a quella chiesta con un secondo passaggio (voci 32 e 33). Durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
 | Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
 | Errori classificati e memoria di sistema | dopo un fallimento `sd_get_last_error_code()` dà un codice (memoria esaurita, file del modello, backend, ...) e il motivo; `sd_get_system_memory()` riporta RAM totale, disponibile e del processo | sempre disponibile |
@@ -2977,10 +2977,38 @@ sincronizzazioni future.
     sincrona (`/sdapi/v1/txt2img`) fermata dal guardiano riceve `422` con il
     codice `step_guard`, come dicono ora le tabelle degli errori di
     `examples/server/api.md` e di [convivenza_applicazioni.md](./convivenza_applicazioni.md).
-    Sulla GPU la stessa ricetta si può già provare con la release attuale,
-    scrivendo le opzioni a mano (`-W 1344 -H 768 --hires --hires-width 3840
-    --hires-height 2160 --hires-upscaler Lanczos --hires-steps 15
-    --hires-denoising-strength 0.45`).
+    La prova sulla GPU è nella voce 33.
+33. **La forza del secondo passaggio scende con l'ingrandimento** — la
+    ricetta della voce 32 è stata provata sul PC di Francesco il 14 dicembre
+    2026, con la release attuale e le opzioni scritte a mano (RTX 3060 Laptop
+    da 6 GB, Pony V6 XL q8_0 con il VAE sdxl-vae-fp16-fix, seme 42, una scena
+    anime con un castello e una donna vestita di bianco su una collina:
+    1344x768, poi 3840x2176 con 15 passi Lanczos). La composizione resta e
+    nessun soggetto si sdoppia, ma a forza 0,45 il castello al centro torna
+    diverso (più scuro e gotico, pieno di guglie, senza la porta) e la luce
+    diventa più fredda. Con la stessa immagine di partenza e forze più basse:
+
+    | forza | immagine intera a 96x54 (correlazione / SSIM) | castello (correlazione / SSIM) | spostamento medio del colore (R / B) |
+    |---|---|---|---|
+    | 0,45 | 0,964 / 0,892 | 0,888 / 0,487 | −6,5 / +5,2 |
+    | 0,35 | 0,979 / 0,933 | 0,916 / 0,542 | −3,9 / +4,4 |
+    | 0,30 | 0,984 / 0,948 | 0,925 / 0,568 | −3,0 / +3,7 |
+
+    A 0,35 e a 0,30 le torri principali restano quelle del primo passaggio e
+    il secondo passaggio aggiunge ancora dettaglio; a 0,30 cambia meno anche
+    il centro del castello. Ora la forza del piano è 0,45 fino a due volte la
+    misura (in lato) e sopra è 0,9 diviso l'ingrandimento, mai sotto 0,25: per
+    3840x2160 da 1344x768 (2,83 volte) è 0,32, fra le due forze provate. Una
+    forza data con `--hires-denoising-strength` resta quella. Il tempo non
+    dipende dalla forza: 39 s per il primo passaggio da solo, 379-387 s con il
+    secondo, di cui circa 290 s per i 15 passi a 3840x2176 (circa 19 s l'uno:
+    la UNet chiedeva 3,8 GB con 3,2 liberi e la release è andata avanti nella
+    memoria condivisa).
+
+    Provato qui: `test/resolution_plan_test.cpp` (29 controlli). I tre nuovi
+    (0,45 fino a due volte, 0,32 per 3840x2160, mai sotto 0,25) falliscono con
+    il codice di prima, e quattro errori messi apposta nella regola vengono
+    presi tutti.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
