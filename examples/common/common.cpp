@@ -1354,6 +1354,12 @@ ArgOptions SDGenerationParams::get_options() {
          0,
          &hires_upscaler},
         {"",
+         "--step-guard",
+         "watches every sampling step: on (default) stops a run whose prediction turns invalid (NaN) or keeps "
+         "no contrast, and warns when a step is much slower than the others; warn only reports; off turns it off",
+         0,
+         &step_guard},
+        {"",
          "--control-type",
          "kind of the control image, one of [openpose, depth, scribble, canny, normal, segment, tile, repaint]. "
          "Required by an SDXL Control Net Union model (tile and repaint only exist in its ProMax variant), ignored by any other Control Net. "
@@ -2385,6 +2391,7 @@ bool SDGenerationParams::from_json_str(
     load_if_exists("strength", strength);
     load_if_exists("control_strength", control_strength);
     load_if_exists("control_type", control_type);
+    load_if_exists("step_guard", step_guard);
     load_if_exists("ip_adapter_strength", ip_adapter_strength);
     load_if_exists("moe_boundary", moe_boundary);
     load_if_exists("vace_strength", vace_strength);
@@ -2883,6 +2890,7 @@ SDOptPtr SDGenerationParams::to_image_opt() {
     opt.set_image("control_image", control_image.get());
     opt.set_float("control_strength", control_strength);
     opt.set_string("control_type", control_type);
+    opt.set_string("step_guard", step_guard);
     opt.set_image("ip_adapter_image", ip_adapter_image.get());
     opt.set_float("ip_adapter_strength", ip_adapter_strength);
     if (hires_enabled.value_or(false))
@@ -2977,6 +2985,7 @@ SDOptPtr SDGenerationParams::to_video_opt() {
     opt.set_int("video_frames", video_frames);
     opt.set_int("fps", fps);
     opt.set_float("vace_strength", vace_strength);
+    opt.set_string("step_guard", step_guard);
     if (hires_enabled.value_or(false))
         opt.set_bool("hires.enabled", hires_enabled);
     opt.set_string("hires.upscaler", resolved_hires_upscaler.empty() ? hires_upscaler : std::optional<std::string>(resolved_hires_upscaler));
@@ -3085,6 +3094,7 @@ std::string SDGenerationParams::to_string() const {
         << "  strength: " << strength << ",\n"
         << "  control_strength: " << control_strength << ",\n"
         << "  control_type: \"" << control_type << "\",\n"
+        << "  step_guard: \"" << step_guard << "\",\n"
         << "  seed: " << seed << ",\n"
         << "  upscale_repeats: " << upscale_repeats << ",\n"
         << "  upscale_tile_size: " << upscale_tile_size << ",\n"

@@ -702,6 +702,8 @@ enum sd_error_code_t {
     SD_ERROR_BACKEND,           // a compute backend could not be initialized or failed while computing
     SD_ERROR_BUSY,              // the context is already running another operation
     SD_ERROR_CANCELLED,         // stopped on request through sd_cancel_generation(); not a failure of the system
+    SD_ERROR_STEP_GUARD,        // stopped by the step guard: the sampling could only give a black or flat picture;
+                                // the message says why and what to change (generation option step_guard)
 };
 
 // Returns the reason of the latest failed call made by this thread. When message is not null it receives

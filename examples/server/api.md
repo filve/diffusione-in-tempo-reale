@@ -401,6 +401,9 @@ High-noise steps and `moe_boundary` apply only when a high-noise stage is loaded
 The shared scheduler and flow-shift aliases still apply to single-stage models.
 `vace_strength` applies only to VACE models.
 Actual control-frame inputs still require VACE.
+`step_guard` is `on` (default), `warn` or `off`; a job it stops fails with the
+code `step_guard` (HTTP 422 on the synchronous routes), see
+[the step guard](../../docs/guides/performance.md#stop-runs-that-can-only-end-badly---step-guard).
 
 These declarations govern the Web UI and advertised capabilities, not API
 request validation. Existing generation APIs continue accepting their existing
@@ -1163,6 +1166,7 @@ LTX and Wan preserve causal state between temporal tiles. Hunyuan Video and TAEH
 | `control_strength` | `number` |
 | `control_type` | `string` |
 | `ip_adapter_strength` | `number` |
+| `step_guard` | `string` |
 | `hires` | `object` |
 | `hires.enabled` | `boolean` |
 | `hires.upscaler` | `string` |
@@ -1184,6 +1188,7 @@ High-noise defaults are included when the configured model has a high-noise stag
 | `fps` | `integer` |
 | `moe_boundary` | `number` |
 | `vace_strength` | `number` |
+| `step_guard` | `string` |
 | `high_noise_sample_params` | `object` |
 | `high_noise_sample_params.scheduler` | `string \| null` |
 | `high_noise_sample_params.sample_steps` | `integer \| null` |
@@ -1547,6 +1552,7 @@ Example:
   "control_strength": 0.9,
   "control_type": "",
   "ip_adapter_strength": 1.0,
+  "step_guard": "on",
   "embed_image_metadata": true,
 
   "init_image": null,
@@ -1667,6 +1673,7 @@ Top-level scalar fields:
 | `control_strength` | `number` |
 | `control_type` | `string` |
 | `ip_adapter_strength` | `number` |
+| `step_guard` | `string` |
 | `embed_image_metadata` | `boolean` |
 | `preview` | `string` |
 | `preview_interval` | `integer` |
@@ -1903,6 +1910,7 @@ Example:
   "fps": 16,
   "moe_boundary": 0.875,
   "vace_strength": 1.0,
+  "step_guard": "on",
 
   "init_image": null,
   "end_image": null,
@@ -2031,6 +2039,7 @@ Top-level scalar fields:
 | `fps` | `integer` |
 | `moe_boundary` | `number` |
 | `vace_strength` | `number` |
+| `step_guard` | `string` |
 | `preview` | `string` |
 | `preview_interval` | `integer` |
 

@@ -123,6 +123,8 @@ int failure_http_status(const GenerationFailure& failure) {
             return 503;
         case SD_ERROR_INVALID_ARGUMENT:
             return 400;
+        case SD_ERROR_STEP_GUARD:
+            return 422;
         default:
             return 500;
     }
@@ -507,7 +509,8 @@ void ContextKeeper::release_context() {
 }
 
 void ContextKeeper::record_error(const GenerationFailure& failure) {
-    if (failure.code == SD_ERROR_NONE || failure.code == SD_ERROR_INVALID_ARGUMENT || failure.code == SD_ERROR_CANCELLED) {
+    if (failure.code == SD_ERROR_NONE || failure.code == SD_ERROR_INVALID_ARGUMENT || failure.code == SD_ERROR_CANCELLED ||
+        failure.code == SD_ERROR_STEP_GUARD) {
         return;
     }
     std::lock_guard<std::mutex> state(state_mutex_);

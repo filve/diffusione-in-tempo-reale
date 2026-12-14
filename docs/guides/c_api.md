@@ -545,6 +545,7 @@ For SDXL's bundled VAE (no `vae_path`), generation emits
 | `sampler_rng_type` | `string` | context |
 | `seed` | `int` | image, video |
 | `split_mode` | `string` | context |
+| `step_guard` | `string` | image, video. `on` (default), `warn` or `off`: see [the step guard](performance.md#stop-runs-that-can-only-end-badly---step-guard) |
 | `strength` | `float` | image, video |
 | `t5xxl_path` | `string` | context |
 | `tae_preview_only` | `bool` | context |

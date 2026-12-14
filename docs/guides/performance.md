@@ -174,6 +174,28 @@ explicit spatial sizes are honored. [Sol-H3-VAE](../models/minimax_h3.md#sol-h3-
 decodes the whole clip by default and supports opt-in spatial and block-aligned
 temporal tiling. Tiling may affect output quality.
 
+## Stop runs that can only end badly (`--step-guard`)
+
+By default every sampling step is watched (`--step-guard on`, generation option `step_guard`):
+
+- A prediction with invalid values (NaN or infinity) stops the run at once, because the image would come out
+  black. Common causes are a broken model or LoRA, weights that overflow in fp16, a very high `--cfg-scale`, or
+  a `--type` that loses too much precision. A VAE that overflows while decoding is not caught here: decoding
+  comes after the last step.
+- In a text to image run of 8 steps or more, a prediction that keeps almost no contrast for 3 steps in a row,
+  from 40% of the steps on, stops the run, because it would come out as a flat colour. The contrast is the
+  standard deviation of the quick `proj` preview, and the limit is 12 levels of 255: on an RTX 3060 with Pony V6
+  XL a normal picture kept 28 or more, a white sheet on a white table 19.9, and 3840x2160 generated directly with
+  `--cfg-scale 1` at most 8.1. Image to image, inpainting and video are not judged on contrast.
+- A step at least three times slower than the median of the earlier ones, and at least 2 s slower, gives one
+  warning with the time left: device memory has probably spilled into shared system memory, or another program
+  is using the GPU.
+
+A stopped run fails with the error code `SD_ERROR_STEP_GUARD` (`step_guard`) and a message that says what to
+change; sd-server answers 422 and does not retry with a lighter profile. `--step-guard warn` only reports, and
+`--step-guard off` leaves every run as upstream does. DGL scripts, which have no such option, get the first and
+the last rule.
+
 ## Offload weights to the CPU to save VRAM without reducing generation speed.
 
 Using `--offload-to-cpu` allows you to offload weights to the CPU, saving VRAM without reducing generation speed.

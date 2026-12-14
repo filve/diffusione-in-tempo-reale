@@ -92,6 +92,9 @@ jobs:
       - name: Calibration of the profiles
         run: python3 test/calibration_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
 
+      - name: Step guard
+        run: python3 test/step_guard_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
+
       - name: termico.py
         run: python3 test/termico_test.py
 

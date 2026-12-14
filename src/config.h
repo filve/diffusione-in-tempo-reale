@@ -173,6 +173,7 @@ namespace sd {
         sd::TilingConfig vae_tiling_params{};
         sd::CacheConfig cache{};
         HiresConfig hires{};
+        const char* step_guard{};  // on (default), warn or off
         int qwen_image_layers{};
         bool circular_x{};
         bool circular_y{};
@@ -210,6 +211,7 @@ namespace sd {
         sd::TilingConfig vae_tiling_params{};
         sd::CacheConfig cache{};
         HiresConfig hires{};
+        const char* step_guard{};  // on (default), warn or off
         bool circular_x{};
         bool circular_y{};
 

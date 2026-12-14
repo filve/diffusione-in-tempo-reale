@@ -446,6 +446,17 @@ static void test_step_down() {
         CHECK(counter(health, "failed") == 1, "but it is a failed request");
     }
     {
+        Env env;
+        ContextKeeper keeper(base_params(), Level::MAX, settings(), env.hooks());
+        GenerationFailure failure;
+        keeper.start(failure);
+        Seen seen;
+        CHECK(!run_with(keeper, env, seen, [](const ContextKeeper::ContextView&) { return failure_of(SD_ERROR_STEP_GUARD, "step guard: NaN"); }, failure), "a run stopped by the step guard fails");
+        CHECK(failure.code == SD_ERROR_STEP_GUARD && seen.levels.size() == 1 && env.loads.size() == 1,
+              "without stepping down: a lighter profile would give the same picture");
+        CHECK(keeper.health_json()["last_error"].is_null(), "and it is not an error of the server");
+    }
+    {
         // A request that keeps running out of memory is served by the GPUs for as long as a level exists that lets them.
         Env env;
         ContextKeeper keeper(base_params(), Level::MAX, settings(), env.hooks());
@@ -701,6 +712,10 @@ static void test_reporting() {
     CHECK(failure_is_recoverable(SD_ERROR_OUT_OF_MEMORY) && failure_is_recoverable(SD_ERROR_BACKEND) &&
               !failure_is_recoverable(SD_ERROR_MODEL_FILE) && !failure_is_recoverable(SD_ERROR_INVALID_ARGUMENT),
           "only memory and backend failures are worth a lighter profile");
+    CHECK(failure_http_status(failure_of(SD_ERROR_STEP_GUARD, "x")) == 422 &&
+              std::string(failure_code_name(failure_of(SD_ERROR_STEP_GUARD, "x"))) == "step_guard" &&
+              !failure_is_recoverable(SD_ERROR_STEP_GUARD),
+          "a run stopped by the step guard is 422 with the code step_guard, and no lighter profile helps it");
 
     {
         httplib::Response res;

@@ -13,6 +13,8 @@ test/*
 !test/backend_fit_plan_test.cpp
 !test/memory_guard_engine_test.cpp
 !test/vae_tile_retry_test.cpp
+!test/step_guard_test.cpp
+!test/step_guard_e2e.py
 !test/layer_split_fill_test.cpp
 !test/device_health_test.cpp
 !test/device_health_option_test.cpp

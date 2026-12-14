@@ -159,6 +159,8 @@ const char* sd_error_code_name(enum sd_error_code_t code) {
             return "busy";
         case SD_ERROR_CANCELLED:
             return "cancelled";
+        case SD_ERROR_STEP_GUARD:
+            return "step_guard";
         case SD_ERROR_UNKNOWN:
         default:
             return "unknown";

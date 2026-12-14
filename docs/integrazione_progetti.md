@@ -26,6 +26,7 @@ controllato:
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
 | Tasselli automatici | decodifica e codifica VAE passano a tasselli più piccoli prima di un'allocazione che la stima dice non starci nella memoria del device, invece di tentarla (su Windows finiva nella memoria condivisa e poteva chiudere il processo); `--vae-tiling` li chiede da subito | **attivo** |
+| Guardiano dei passi | durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
 | Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
 | Errori classificati e memoria di sistema | dopo un fallimento `sd_get_last_error_code()` dà un codice (memoria esaurita, file del modello, backend, ...) e il motivo; `sd_get_system_memory()` riporta RAM totale, disponibile e del processo | sempre disponibile |
@@ -38,10 +39,16 @@ controllato:
 | Convivenza con altre applicazioni | guida [convivenza_applicazioni.md](./convivenza_applicazioni.md): risorse condivise con una chat locale o un altro programma, ricette (dispositivi separati, a turni, insieme con un budget), contratto per chi avvia il motore da un altro programma, prova da fare sul proprio PC | documentazione |
 | Suite di test | `test/`: smoke di sicurezza, robustezza API, fuzzer del caricamento modelli, pianificatore multi-GPU con GPU simulate | manuale |
 
-L'unico cambio di comportamento predefinito rispetto a upstream è il fallback
-CPU (prima un backend non disponibile causava un errore). Si disattiva con
-`disable_backend_fallback = true` (API) o `--disable-backend-fallback` (CLI).
-I tasselli automatici intervengono solo dove upstream esaurirebbe la memoria.
+Rispetto a upstream cambiano due comportamenti predefiniti. Il primo è il
+fallback CPU (prima un backend non disponibile causava un errore): si
+disattiva con `disable_backend_fallback = true` (API) o
+`--disable-backend-fallback` (CLI). Il secondo è il guardiano dei passi: una
+generazione che può finire solo male si ferma con un errore invece di
+consegnare un'immagine rovinata. Si disattiva con l'opzione `step_guard` a
+`off` (API, `sd_opt_set_string`), `--step-guard off` (CLI) o
+`"step_guard": "off"` nella richiesta al server; con `warn` la generazione
+finisce e il guardiano si limita ad avvisare. I tasselli automatici
+intervengono solo dove upstream esaurirebbe la memoria.
 
 ## 2. Installazione
 
@@ -2864,6 +2871,67 @@ sincronizzazioni future.
     passaggio sulla CPU con il modello sintetico passa dalla codifica come
     prima. Sulla CPU il controllo preventivo non c'è: la prova vera è sulla
     GPU, con il secondo passaggio senza `--vae-tiling`.
+31. **Il guardiano dei passi (`--step-guard`)** — una generazione può finire
+    solo male per due motivi che si vedono già durante i passi. La previsione
+    del modello può smettere di essere un numero (NaN o infinito: un modello o
+    una LoRA rotti, pesi che traboccano in fp16, una `--cfg-scale` altissima),
+    e da lì ogni passo calcola altro rumore fino a un'immagine nera. Oppure,
+    in una txt2img molto sopra la risoluzione per cui il modello è addestrato,
+    o con `--cfg-scale 1` su un modello che ha bisogno della guida, l'immagine
+    resta una superficie quasi uniforme. In tutti e due i casi il motore
+    andava fino in fondo e consegnava l'immagine rovinata: una 3840x2160
+    diretta con Pony e cfg 1 calcola 153 s per una superficie grigia. Ora un
+    osservatore del campionamento guarda ogni passo
+    (`src/dgl/ops/step_guard_observer.*`, con le decisioni in
+    `src/runtime/step_guard.*`; l'aggancio è una riga in
+    `src/dgl/ops/sampling.cpp`):
+
+    - una previsione con NaN o infinito ferma subito la generazione;
+    - in una txt2img di almeno 8 passi, dal 40% dei passi in poi, tre passi di
+      fila con un contrasto sotto 12 fermano la generazione. Il contrasto è la
+      deviazione standard dei colori dell'anteprima rapida della previsione
+      (la stessa di `--preview proj`), da 0 a 255. img2img, inpaint e video
+      non si giudicano sul contrasto, perché lì un'immagine uniforme può
+      essere quella giusta;
+    - un passo che dura almeno tre volte la mediana dei passi prima, e almeno
+      2 secondi di più, dà un avviso con il tempo che resta; il primo passo,
+      che paga il riscaldamento, non conta. Non ferma niente: di solito vuol
+      dire che la memoria del device è finita in quella condivisa, o che un
+      altro programma usa la GPU.
+
+    Un VAE che trabocca mentre decodifica non si vede qui, perché la
+    decodifica viene dopo l'ultimo passo. Una generazione fermata finisce con
+    il codice d'errore `step_guard` (`SD_ERROR_STEP_GUARD`, aggiunto in fondo
+    all'elenco dell'API) e un messaggio che dice il passo, il motivo e cosa
+    cambiare. `sd-server` risponde `422` e non lo conta come un guasto: non
+    ricarica il modello e non scende di profilo, perché un profilo più
+    leggero darebbe la stessa immagine. `--step-guard warn` lascia finire la
+    generazione e avvisa una volta per motivo; `--step-guard off` lascia ogni
+    generazione com'è in upstream. Sul server l'opzione è `"step_guard"`
+    nella richiesta (anche fra i valori di default di `img_gen` e `vid_gen`),
+    nell'API C `sd_opt_set_string(opt, "step_guard", ...)`. Gli script DGL,
+    che l'opzione non ce l'hanno, hanno la prima e l'ultima regola. Dettagli
+    in [performance.md](./guides/performance.md#stop-runs-that-can-only-end-badly---step-guard).
+
+    La soglia 12 viene da una taratura su una GPU vera, il 14 dicembre 2026
+    (RTX 3060 Laptop da 6 GB, Pony V6 XL q8_0 con il VAE sdxl-vae-fp16-fix,
+    seme 42, anteprima a ogni passo): dal 40% dei passi in poi un'immagine
+    normale a 1024x1024 con cfg 7 è rimasta fra 27,96 e 35,33, un "bianco su
+    bianco" (il caso uniforme più difficile) fra 19,88 e 24,08, la 3840x2160
+    diretta con cfg 1 fra 6,12 e 8,05. Con la soglia a 12 la prova grande si
+    ferma al passo 7 di 12 e le altre due arrivano in fondo.
+
+    Provato qui: `test/step_guard_test.cpp` (41 controlli, senza modello né
+    GPU; tredici errori messi apposta nelle regole, uno alla volta, vengono
+    presi tutti) e `test/step_guard_e2e.py` (14 controlli con `sd-cli` e
+    `sd-server` veri e una copia del modello sintetico con `+inf` nel bias
+    dell'uscita della UNet, circa 2 minuti su CPU; gira nei Fork tests).
+    Senza la riga in `sampling.cpp` falliscono i 5 controlli della
+    generazione avvelenata, con la riga passano tutti, e una generazione
+    normale, `heun`, un img2img e un secondo passaggio restano come prima.
+    `test/server_recovery_test.cpp` controlla il `422` e che il server non
+    segni un guasto: con il codice del server di prima i due controlli nuovi
+    falliscono.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -2879,6 +2947,8 @@ dei device (voce 26) su GPU vere, con uno split a livelli fra la scheda
 discreta e la GPU integrata e `termico.py --segnala` su una NVIDIA reale,
 taratura dei valori della salute dei device, taratura delle
 soglie di `--profile auto` e dei preset della sezione 3.6, prova dei tasselli
-automatici (voce 30) su una GPU vera con poca memoria, e il livello di
+automatici (voce 30) su una GPU vera con poca memoria, prova del guardiano dei
+passi (voce 31) con un motore nuovo su una GPU vera (la soglia è tarata lì, ma
+le generazioni si sono fermate davvero solo sulla CPU), e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).

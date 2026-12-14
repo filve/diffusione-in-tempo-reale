@@ -7,6 +7,7 @@
 #include "dgl/models/fwd.h"
 #include "dgl/ops/predictor.h"
 #include "dgl/ops/sampling_observer.h"
+#include "dgl/ops/step_guard_observer.h"
 #include "dgl/run_events.h"
 #include "runtime/denoiser.hpp"
 
@@ -64,7 +65,7 @@ namespace sd::dgl::ops {
         const auto& mask         = options.denoise_mask ? *options.denoise_mask : empty;
         const auto& base         = options.denoise_mask ? *options.base : empty;
         const bool terminal_zero = sigmas.back() == 0.f;
-        SamplingObservation observation({model, events, static_cast<int>(sigmas.size() - 1), terminal_zero, parameterization}, options.observer);
+        SamplingObservation observation({model, events, static_cast<int>(sigmas.size() - 1), terminal_zero, parameterization}, with_step_guard(options.observer));
         const auto evaluate = [&](const Tensor<float>& x, float sigma, int index) {
             events.check_cancelled();
             models::DiffusionPredictionStep step{base.empty() ? x : base, mask};
