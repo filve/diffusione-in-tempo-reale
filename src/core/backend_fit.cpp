@@ -1204,4 +1204,42 @@ namespace sd::backend_fit {
         return true;
     }
 
+    static int smaller_vae_tile(int size) {
+        return std::min(size, std::max(4, size / 2));
+    }
+
+    bool vae_tiles_can_shrink(const sd::TilingConfig& tiling_params,
+                              bool prefer_temporal_tiling,
+                              int latent_tile_size_w,
+                              int latent_tile_size_h) {
+        if (prefer_temporal_tiling && !tiling_params.temporal_tiling) {
+            return true;
+        }
+        return smaller_vae_tile(latent_tile_size_w) != latent_tile_size_w ||
+               smaller_vae_tile(latent_tile_size_h) != latent_tile_size_h;
+    }
+
+    bool prepare_vae_encode_retry_tiling(sd::TilingConfig& tiling_params,
+                                         ggml_status status,
+                                         int latent_tile_size_w,
+                                         int latent_tile_size_h,
+                                         int scale_factor) {
+        if (status != GGML_STATUS_ALLOC_FAILED || latent_tile_size_w <= 0 || latent_tile_size_h <= 0 || scale_factor <= 0) {
+            return false;
+        }
+        const int tile_size_w = smaller_vae_tile(latent_tile_size_w);
+        const int tile_size_h = smaller_vae_tile(latent_tile_size_h);
+        if (tile_size_w == latent_tile_size_w && tile_size_h == latent_tile_size_h) {
+            return false;
+        }
+        tiling_params.enabled     = true;
+        tiling_params.rel_size_w  = 0.0f;
+        tiling_params.rel_size_h  = 0.0f;
+        tiling_params.tile_size_w = tile_size_w * scale_factor;
+        tiling_params.tile_size_h = tile_size_h * scale_factor;
+        LOG_WARN("VAE encode ran out of memory; retrying with %dx%d image pixel tiles",
+                 tiling_params.tile_size_w, tiling_params.tile_size_h);
+        return true;
+    }
+
 }  // namespace sd::backend_fit

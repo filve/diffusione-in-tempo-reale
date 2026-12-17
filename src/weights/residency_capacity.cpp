@@ -100,7 +100,9 @@ namespace sd::weights {
                                              ggml_backend_name(request.compute_backend),
                                              available.required_device_bytes / (1024.0 * 1024.0),
                                              available.required_budget_bytes / (1024.0 * 1024.0), device_bytes.c_str(), budget_bytes.c_str());
-        if (budget_allows) {
+        // A caller with a lighter attempt ready gets the failure now: on Windows the driver would put the
+        // allocation in shared system memory, slow, and a later allocation there can abort the process.
+        if (budget_allows && !request.recoverable) {
             LOG_WARN("%s. Continuing with the backend allocation", message.c_str());
             return AllocStatus::Success;
         }

@@ -252,6 +252,7 @@ struct SDGenerationParams {
     std::string mask_image_path;
     std::string control_image_path;
     std::optional<std::string> control_type;
+    std::optional<std::string> step_guard;
     std::vector<std::string> ref_image_paths;
     std::vector<std::string> ref_video_paths;
     std::vector<std::string> ref_video_audio_paths;

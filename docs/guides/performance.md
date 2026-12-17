@@ -160,7 +160,12 @@ without `--vae-tiling`. Supported video VAEs first try temporal tiling; spatial
 retries use at most 256-pixel tiles initially and then halve the effective tile
 dimensions down to the minimum size. Each spatial retry must reduce the effective
 tile size. These runtime adjustments do not change the caller's parameters.
-Execution failures are not retried, and encoding has no automatic OOM retry.
+Execution failures are not retried. Encoding retries the same way, with spatial
+tiles only. While a smaller tile is still possible, an attempt whose device memory
+estimate exceeds the free device memory fails before allocating and goes straight
+to the retry: on Windows the driver would otherwise place the allocation in shared
+system memory, which is slow and can abort the process later. The last attempt,
+with the smallest tiles, still tries the allocation.
 
 `--temporal-tiling` remains independent of spatial tiling. The original MiniMax-H3
 video VAE uses spatial tiling (256x256 pixels and 25% overlap by default) and its own
@@ -168,6 +173,47 @@ temporal windows. With `--vae-tiling`, its overlap follows `--vae-tile-overlap` 
 explicit spatial sizes are honored. [Sol-H3-VAE](../models/minimax_h3.md#sol-h3-vae-decoding)
 decodes the whole clip by default and supports opt-in spatial and block-aligned
 temporal tiling. Tiling may affect output quality.
+
+## Stop runs that can only end badly (`--step-guard`)
+
+The step guard is on by default (`--step-guard on`, generation option `step_guard`) and works in two places.
+
+Before the run starts, it looks at the size. A model learns to compose a scene at the size it is trained for, and
+a text to image request far above that size tends to lose the composition (repeated subjects, a scene that drifts
+from the prompt) or to come out flat. Such a request is composed at the native size with the same proportions and
+brought to the size asked with a second pass (`--hires`, Lanczos, 60% of the steps). The second pass keeps the
+subject, the pose and the framing and redraws the details. Its strength is 0.45 up to twice the size; above that,
+0.45 lets it redraw too much (on Pony, at 2.8 times, a castle came back with other towers), so the strength is 0.9
+divided by the enlargement, never below 0.25. 3840x2160 on SDXL starts from 1344x768 and gets strength 0.32. A
+lower `--hires-denoising-strength` keeps the result closer to the first image. The plan applies above 1.5 times the native
+pixels (512x512 for SD 1.x, 768x768 for SD 2.x, 1024x1024 for SDXL and SD3, 1328x1328 for Qwen Image) and above
+twice 1024x1024 for Flux and Chroma. Other families, image to image, inpainting, edits with reference images,
+requests with a control image and requests that already ask for `--hires` are left as asked, and second-pass
+options given with the request (`--hires-upscaler`, `--hires-steps`,
+`--hires-denoising-strength`) are kept. With `--cfg-scale 1` or less, SD 1.x, SD 2.x, SDXL and SD3 get one
+warning, because the guidance they need is then turned off.
+
+During the run, every sampling step is watched:
+
+- A prediction with invalid values (NaN or infinity) stops the run at once, because the image would come out
+  black. Common causes are a broken model or LoRA, weights that overflow in fp16, a very high `--cfg-scale`, or
+  a `--type` that loses too much precision. A VAE that overflows while decoding is not caught here: decoding
+  comes after the last step.
+- In a text to image run of 8 steps or more, a prediction that keeps almost no contrast for 3 steps in a row,
+  from 40% of the steps on, stops the run, because it would come out as a flat colour. The contrast is the
+  standard deviation of the quick `proj` preview, and the limit is 12 levels of 255: on an RTX 3060 with Pony V6
+  XL a normal picture kept 28 or more, a white sheet on a white table 19.9, and 3840x2160 generated directly with
+  `--cfg-scale 1` at most 8.1. Image to image, inpainting, edits with reference images and video are not judged
+  on contrast.
+- A step at least three times slower than the median of the earlier ones, and at least 2 s slower, gives one
+  warning with the time left: device memory has probably spilled into shared system memory, or another program
+  is using the GPU.
+
+A stopped run fails with the error code `SD_ERROR_STEP_GUARD` (`step_guard`) and a message that says what to
+change; sd-server answers 422 and does not retry with a lighter profile. `--step-guard warn` only reports: a
+request far above the native size runs as asked and the log suggests the options of the plan. `--step-guard off`
+leaves every request and every run as upstream does. DGL scripts, which have no such option, get no plan and the
+first and the last rule of the run.
 
 ## Offload weights to the CPU to save VRAM without reducing generation speed.
 

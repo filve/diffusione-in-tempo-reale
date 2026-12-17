@@ -2,6 +2,7 @@
 #include "core/ggml_extend_backend.h"
 #include "core/option_types.h"
 #include "core/util.h"
+#include "runtime/step_guard.h"
 #include "tensor.h"
 
 #include <algorithm>
@@ -388,6 +389,13 @@ static void add_generation_specs(std::vector<ParamSpec>& specs) {
 
     specs.push_back(parameter<bool>("circular_x", ParamType::Bool, Image | Video, [](const bool& value, sd::OptConfig& config) { config.image.circular_x = value; config.video.circular_x = value; }));
     specs.push_back(parameter<bool>("circular_y", ParamType::Bool, Image | Video, [](const bool& value, sd::OptConfig& config) { config.image.circular_y = value; config.video.circular_y = value; }));
+    auto step_guard  = parameter<std::string>("step_guard", ParamType::String, Image | Video, [](const std::string& value, sd::OptConfig& config) { config.image.step_guard = value.c_str(); config.video.step_guard = value.c_str(); });
+    step_guard.valid = [](const ParamValue& value) {
+        sd::guard::StepGuardMode mode;
+        return sd::guard::parse_step_guard_mode(std::get<std::string>(value).c_str(), mode);
+    };
+    step_guard.invalid_reason = "expected on, warn or off";
+    specs.push_back(std::move(step_guard));
     specs.push_back(integer_parameter(
         "clip_skip", Image | Video, [](const int64_t& value, sd::OptConfig& config) { config.image.clip_skip = static_cast<int>(value); config.video.clip_skip = static_cast<int>(value); }, INT32_MIN, INT32_MAX));
     specs.push_back(integer_parameter(
