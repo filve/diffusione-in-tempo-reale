@@ -67,7 +67,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential ninja-build python3-numpy
+          sudo apt-get install -y build-essential ninja-build python3-numpy libssl-dev
 
       - name: Build
         run: |
@@ -94,6 +94,9 @@ jobs:
 
       - name: Step guard
         run: python3 test/step_guard_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
+
+      - name: Model downloads of sd-server
+        run: python3 test/download_e2e.py --server build/bin/sd-server
 
       - name: termico.py
         run: python3 test/termico_test.py

@@ -5,11 +5,11 @@
 #include "core/backend_fit.h"
 #include "core/ggml_tensor_utils.h"
 #include "core/image_geometry.h"
+#include "core/recoverable_capacity.h"
 #include "core/util.h"
 #include "dgl/diagnostic.h"
 #include "dgl/models/component_builders.h"
 #include "dgl/models/component_sources.h"
-#include "dgl/models/vae_tile_retry.h"
 #include "dgl/run_events.h"
 #include "model/vae/auto_encoder_kl.hpp"
 #include "model/vae/ltx_vae.hpp"
@@ -155,7 +155,7 @@ namespace sd::dgl::models {
             }
         }
         first_stage_model->clear_device_memory_error();
-        auto latents = encode_with_tile_retry(*first_stage_model, n_threads, *input, vae_tiling_params, circular_x, circular_y);
+        auto latents = first_stage_model->encode(n_threads, *input, vae_tiling_params, circular_x, circular_y);
         if (latents.empty()) {
             const auto& error = first_stage_model->device_memory_error();
             if (!error.empty()) {
@@ -180,7 +180,9 @@ namespace sd::dgl::models {
                    : first_stage_model->diffusion_to_vae_latents(latent);
     }
 
-    sd::Tensor<float> VAE::decode_vae_latents(const sd::Tensor<float>& latents, bool decode_video) {
+    sd::Tensor<float> VAE::decode_vae_latents(const sd::Tensor<float>& latents, bool decode_video, Tensor<uint8_t>* packed) {
+        if (packed)
+            *packed = {};
         report_run_progress("vae_decode");
         first_stage_model->clear_device_memory_error();
         auto tiling_params                = first_stage_model->resolve_tiling_params(vae_tiling_params);
@@ -195,17 +197,22 @@ namespace sd::dgl::models {
                                                    latents.shape()[0], latents.shape()[1])) {
                 break;
             }
-            RecoverableCapacity recoverable(*first_stage_model, sd::backend_fit::vae_tiles_can_shrink(tiling_params, prefer_temporal_tiling, tile_size_w, tile_size_h));
-            auto decoded = first_stage_model->decode(n_threads, latents, tiling_params, decode_video, circular_x, circular_y);
+            sd::RecoverableCapacity recoverable(*first_stage_model, sd::backend_fit::vae_tiles_can_shrink(tiling_params, prefer_temporal_tiling, tile_size_w, tile_size_h));
+            auto decoded = first_stage_model->decode(n_threads, latents, tiling_params, decode_video, circular_x, circular_y, false, packed);
+            if (packed && !packed->empty()) {
+                if (sd_version_is_minimax_h3_image(version()))
+                    packed->reshape_({3, packed->shape()[1], packed->shape()[2]});
+                return {};
+            }
             if (sd_version_is_minimax_h3_image(version()) && !decoded.empty() && decoded.dim() == 5) {
                 decoded = decoded.squeeze(2);
             }
             if (!decoded.empty()) {
                 return decoded;
             }
-            if (!sd::backend_fit::prepare_vae_decode_retry_tiling(tiling_params, prefer_temporal_tiling,
-                                                                  first_stage_model->last_compute_status(),
-                                                                  tile_size_w, tile_size_h, first_stage_model->get_scale_factor())) {
+            if (!sd::backend_fit::prepare_vae_tiling_retry(tiling_params, prefer_temporal_tiling,
+                                                           first_stage_model->last_compute_status(),
+                                                           tile_size_w, tile_size_h, first_stage_model->get_scale_factor())) {
                 break;
             }
         }
