@@ -312,6 +312,7 @@ breve a inizio richiesta, ma toglie core alla chat in quel momento) o a
 | `503` `out_of_memory` | memoria esaurita anche con la configurazione più leggera | aspetta `Retry-After` secondi, libera memoria nell'altra applicazione o invia una richiesta più piccola |
 | `503` `unavailable` | il server sta ricaricando il modello dopo un errore (`cause` dice quale) | riprova dopo `Retry-After` |
 | `503` `busy` | il modello era in uso | riprova dopo `Retry-After` |
+| `422` `step_guard` | il guardiano dei passi ha fermato la generazione: sarebbe finita nera o piatta | non riprovare uguale: cambia quello che dice il messaggio (misura, `--cfg-scale`, modello o LoRA), oppure manda `"step_guard": "warn"` per farla finire |
 | `429` | coda piena (`queue.max` in `/health`, 64) | riprova dopo `Retry-After` (10 secondi) |
 | `202` su `cancel?wait=…` | lo stop è stato chiesto e dopo l'attesa il job sta ancora finendo (`cancel_requested: true`); senza `?wait=` la risposta è invece subito `200`, con il job ancora `generating` | ripeti `cancel` o interroga il job finché diventa `cancelled` |
 | `409` su `cancel` | server più vecchio: il job sta generando e non si può fermare | aspetta o termina il processo |

@@ -85,7 +85,6 @@ namespace sd::lora {
                 LoraModel& lora;
                 ~Recoverable() { lora.set_capacity_failure_recoverable(false); }
             } recoverable{*lora};
-            lora->set_capacity_failure_recoverable(true);
             ScopedVerboseToDebug batch_logs;
             // Batches take targets in order; a successful batch moves the scan past its targets.
             auto next = target.tensors.begin();
@@ -109,6 +108,7 @@ namespace sd::lora {
                 }
                 if (batch.empty())
                     break;
+                lora->set_capacity_failure_recoverable(batch.size() > 1);
                 if (lora->apply_batch(batch, *context.model_tensor_names, context.n_threads, int8_weights,
                                       uint32_t(progress.completed))) {
                     for (const auto& entry : batch)

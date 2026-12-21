@@ -6,7 +6,8 @@
 #   cudart-sd-bin-win-cu12-x64.zip                 CUDA runtime DLLs (cudart, cublas, cublasLt)
 #   sd-<branch>-<commit>-bin-win-vulkan-x64.zip    programs + Vulkan module (ggml-vulkan.dll)
 #
-# The package is the CUDA zip, plus the runtime DLLs, plus ggml-vulkan.dll. The
+# The package is the CUDA zip, plus the runtime DLLs, plus ggml-vulkan.dll, plus
+# a LEGGIMI.txt written here and prova_calibrazione.ps1 from this folder. The
 # rest of the Vulkan zip is not copied: it holds the same file names built
 # without the CUDA code (stable-diffusion.dll differs), so unpacking one zip over
 # the other would leave a mixture of two builds.
@@ -39,6 +40,8 @@ warn() {
 for tool in zip unzip; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
+calibration_check="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/prova_calibrazione.ps1"
+[[ -f "$calibration_check" ]] || fail "$calibration_check is missing"
 
 [[ -d "$1" ]] || fail "$1 is not a directory"
 input_dir="$(cd "$1" && pwd)"
@@ -108,6 +111,8 @@ for shared in ggml-base.dll ggml.dll; do
 done
 
 [[ ! -e "$root/LEGGIMI.txt" ]] || fail "the zips already contain a LEGGIMI.txt, which would be overwritten"
+[[ ! -e "$root/prova_calibrazione.ps1" ]] || fail "the zips already contain a prova_calibrazione.ps1, which would be overwritten"
+cp "$calibration_check" "$root/prova_calibrazione.ps1"
 cat >"$root/LEGGIMI.txt" <<EOF
 ${name}
 Windows: NVIDIA (CUDA 12) e Vulkan nella stessa cartella.
@@ -142,6 +147,9 @@ libera.
 Opzioni utili
   --profile auto         sceglie tra max, balanced e lite in base a dimensione
                          del modello, RAM libera e memoria della GPU
+  --profile calibrate    prova i profili sulla richiesta stessa e tiene il piu'
+                         veloce che resta nel limite di memoria; le misure
+                         restano per le volte dopo (--recalibrate misura di nuovo)
   --attn-type auto|flash|sage|int8|sol|off
                          attenzione: di norma 'auto' (predefinito), il motore
                          sceglie da solo per ogni modulo; sage, int8 e sol usano
@@ -154,6 +162,16 @@ Opzioni utili
                          scegli tu dove girano i moduli e dove stanno i pesi
                          (con --params-backend l'auto-fit non pianifica)
 Le opzioni indicate a mano battono sempre quelle del profilo.
+
+Prova della calibrazione (prova_calibrazione.ps1)
+  Fa girare la stessa richiesta con --profile auto, con --profile calibrate e
+  con le misure gia' salvate, e scrive tempi, memoria e scelte in
+  riepilogo.txt, in una cartella nuova dentro quella da cui lo lanci:
+    .\prova_calibrazione.ps1 -Cli .\sd-cli.exe -Modello '-m','D:\modelli\modello.safetensors'
+  Se PowerShell non lo avvia perche' arriva da internet:
+    Unblock-File .\prova_calibrazione.ps1
+  La memoria della GPU la legge con nvidia-smi, che c'e' con le schede NVIDIA.
+  Le altre opzioni sono spiegate in testa al file.
 
 Se --list-devices mostra solo la CPU: aggiorna il driver della scheda video e
 non spostare i file ggml-* e le DLL di CUDA fuori da questa cartella. Il
@@ -174,8 +192,9 @@ EOF
 rm -f "$output_zip"
 (cd "$work" && zip -q -r -D "$output_zip" "$name")
 
-# Every file of the CUDA and runtime zips, the Vulkan module and LEGGIMI.txt.
-expected=$(($(entries "$cuda_zip" | wc -l) + $(entries "$cudart_zip" | wc -l) + 2))
+# Every file of the CUDA and runtime zips, the Vulkan module, LEGGIMI.txt and
+# prova_calibrazione.ps1.
+expected=$(($(entries "$cuda_zip" | wc -l) + $(entries "$cudart_zip" | wc -l) + 3))
 actual="$(entries "$output_zip" | wc -l)"
 if [[ "$actual" -ne "$expected" ]]; then
     rm -f "$output_zip"

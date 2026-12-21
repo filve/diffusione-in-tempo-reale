@@ -6,6 +6,7 @@
 #include <random>
 
 #include "api/generation_program.h"
+#include "api/resolution_plan.h"
 #include "api/result.h"
 #include "api/tensor.h"
 #include "core/backend_fit.h"
@@ -18,6 +19,7 @@
 #include "dgl/models/component_sources.h"
 #include "model/vae/geometry.hpp"
 #include "name_conversion.h"
+#include "runtime/step_guard.h"
 
 namespace sd::api {
     GenerationModel::GenerationModel(std::shared_ptr<sd_opt_t> source, Operation purpose)
@@ -248,6 +250,8 @@ namespace sd::api {
             config.image.sample_params.sample_steps = *sampling.default_sample_steps;
         if (sampling.default_txt_cfg && !is_set(snapshot.get(), "sample.guidance.txt_cfg"))
             config.image.sample_params.guidance.txt_cfg = *sampling.default_txt_cfg;
+        apply_resolution_plan(context.model.definition(context), snapshot.get(), config.image);
+        const sd::guard::StepGuardScope step_guard(sd::guard::step_guard_settings(config.image.step_guard, !config.image.init_image.data && !config.image.mask_image.data && !config.image.ref_images_count));
         const auto seed = resolved_seed(config.image.seed);
         auto result     = std::make_unique<sd_result_t>();
         for (int i = 0; i < config.image.batch_count; ++i) {
@@ -271,6 +275,7 @@ namespace sd::api {
         const auto status = resolve(snapshot.get(), Video, config);
         if (status != SD_STATUS_OK)
             return status;
+        const sd::guard::StepGuardScope step_guard(sd::guard::step_guard_settings(config.video.step_guard, false));
         auto program = video_program(context, config.video, snapshot.get(), resolved_seed(config.video.seed));
         auto value   = request.execute_program(program);
         auto result  = std::make_unique<sd_result_t>();

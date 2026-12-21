@@ -25,6 +25,8 @@ controllato:
 | Rilevamento device | `sd_get_device_count()` / `sd_get_device_info()` elencano CPU, GPU e acceleratori con tipo e memoria, prima di caricare un modello | sempre disponibile |
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
+| Tasselli automatici | decodifica e codifica VAE passano a tasselli più piccoli prima di un'allocazione che la stima dice non starci nella memoria del device, invece di tentarla (su Windows finiva nella memoria condivisa e poteva chiudere il processo); `--vae-tiling` li chiede da subito | **attivo** |
+| Guardiano dei passi | prima di partire, una txt2img molto sopra la misura su cui è addestrato il modello (per SDXL oltre 1,5 volte i pixel di 1024x1024) viene composta alla misura nativa, con le stesse proporzioni, e portata a quella chiesta con un secondo passaggio (voci 32 e 33). Durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
 | Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
 | Errori classificati e memoria di sistema | dopo un fallimento `sd_get_last_error_code()` dà un codice (memoria esaurita, file del modello, backend, ...) e il motivo; `sd_get_system_memory()` riporta RAM totale, disponibile e del processo | sempre disponibile |
@@ -37,9 +39,17 @@ controllato:
 | Convivenza con altre applicazioni | guida [convivenza_applicazioni.md](./convivenza_applicazioni.md): risorse condivise con una chat locale o un altro programma, ricette (dispositivi separati, a turni, insieme con un budget), contratto per chi avvia il motore da un altro programma, prova da fare sul proprio PC | documentazione |
 | Suite di test | `test/`: smoke di sicurezza, robustezza API, fuzzer del caricamento modelli, pianificatore multi-GPU con GPU simulate | manuale |
 
-L'unico cambio di comportamento predefinito rispetto a upstream è il fallback
-CPU (prima un backend non disponibile causava un errore). Si disattiva con
-`disable_backend_fallback = true` (API) o `--disable-backend-fallback` (CLI).
+Rispetto a upstream cambiano due comportamenti predefiniti. Il primo è il
+fallback CPU (prima un backend non disponibile causava un errore): si
+disattiva con `disable_backend_fallback = true` (API) o
+`--disable-backend-fallback` (CLI). Il secondo è il guardiano dei passi: una
+txt2img molto sopra la misura nativa del modello passa da un secondo
+passaggio, e una generazione che può finire solo male si ferma con un errore
+invece di consegnare un'immagine rovinata. Si disattiva con l'opzione `step_guard` a
+`off` (API, `sd_opt_set_string`), `--step-guard off` (CLI) o
+`"step_guard": "off"` nella richiesta al server; con `warn` la generazione
+finisce e il guardiano si limita ad avvisare. I tasselli automatici
+intervengono solo dove upstream esaurirebbe la memoria.
 
 ## 2. Installazione
 
@@ -451,8 +461,10 @@ Oltre ai pacchetti portabili, ogni release `master-<n>-<commit>` (workflow
 `cudart-sd-bin-win-cu12-x64.zip` (le DLL di CUDA). Per usare insieme la scheda
 NVIDIA (CUDA) e le altre GPU del computer (Vulkan: AMD, anche la grafica
 integrata, e Intel) c'è anche `sd-master-<commit>-bin-win-cuda12-vulkan-x64.zip`:
-una cartella sola con i file dello zip CUDA, le DLL di CUDA, `ggml-vulkan.dll` e
-un `LEGGIMI.txt`. Si scompatta e si usa, senza altri passaggi.
+una cartella sola con i file dello zip CUDA, le DLL di CUDA, `ggml-vulkan.dll`,
+un `LEGGIMI.txt` e `prova_calibrazione.ps1`, lo script che confronta
+`--profile auto` e `--profile calibrate` sullo stesso modello (voce 29). Si
+scompatta e si usa, senza altri passaggi.
 
 Non basta scompattare lo zip Vulkan sopra quello CUDA: quasi tutti i file hanno
 lo stesso nome, ma `stable-diffusion.dll` è compilata in modo diverso (solo
@@ -2753,7 +2765,10 @@ sincronizzazioni future.
     `--offload-to-cpu`) e `lite-hybrid` (l'encoder di testo sulla CPU), e
     `lite-disk` se non sta nemmeno in RAM. Se nessuno resta sotto il limite,
     o finiscono la memoria, si scende ai livelli più leggeri fino a
-    `lite-cpu`, al massimo sei prove.
+    `lite-cpu`, al massimo sei prove. Se nemmeno così uno resta sotto il
+    limite, vince il più veloce fra quelli con il picco entro 2 punti dal più
+    basso: una differenza così piccola può venire dalle sole altre
+    applicazioni.
 
     Una prova è la richiesta vera (stessa dimensione, fotogrammi, immagini e
     LoRA) con un'immagine sola e al massimo 4 passi. Prima delle prove i file
@@ -2762,8 +2777,11 @@ sincronizzazioni future.
     richiesta intera si stima dalla prova più i passi mancanti al ritmo del
     passo mediano, senza il primo passo di ogni fase che paga il
     riscaldamento; un profilo fino al 3% più lento vince se usa meno memoria.
-    Una prova che ha già superato il tempo dell'intera richiesta con il
-    profilo più veloce fin lì viene fermata, perché non può più vincere.
+    Una prova viene fermata appena è destinata a superare il tempo
+    dell'intera richiesta con il profilo più veloce fin lì, perché non può
+    più vincere: quando il suo tempo, più i passi che le mancano al ritmo dei
+    passi fatti, lo supera. Dopo il primo passo di una fase, che paga il
+    riscaldamento, i passi mancanti contano la metà del suo tempo.
     Un errore che nessun profilo aggira (un file del modello che non si
     legge, un'opzione sbagliata) chiude la calibrazione con quell'errore.
 
@@ -2773,10 +2791,11 @@ sincronizzazioni future.
     `--calibration-file`, e l'esecuzione dopo le riusa senza prove finché non
     cambiano la build del motore, i device, la RAM totale, i file del modello
     (percorso, dimensione e data), la forma della richiesta e le opzioni del
-    contesto. I passi e il limite non contano: la scelta si rifà dai numeri
-    salvati, così le stesse misure servono a 20 passi e a 30. `--recalibrate`
-    misura di nuovo; conviene dopo aver aperto o chiuso un'applicazione che
-    tiene molta memoria. Se un'esecuzione dopo una calibrazione esaurisce la
+    contesto. I passi non contano: la scelta si rifà dai numeri salvati, così
+    le stesse misure servono a 20 passi e a 30; `--memory-guard`, che fa anche
+    da limite, è un'opzione del contesto, e con un altro valore si rifanno le
+    prove. `--recalibrate` misura di nuovo; conviene dopo aver aperto o
+    chiuso un'applicazione che tiene molta memoria. Se un'esecuzione dopo una calibrazione esaurisce la
     memoria, o un backend fallisce, le misure di quella richiesta si
     dimenticano e la volta dopo si misura di nuovo. `sd-server` calibra
     all'avvio sulla sua richiesta di default, e il profilo scelto diventa la
@@ -2787,16 +2806,209 @@ sincronizzazioni future.
     la libreria non cambia. Dettagli in
     [performance.md](./guides/performance.md#measure-instead-of-estimate---profile-calibrate).
 
-    Provato qui: `test/calibration_test.cpp` passa i suoi 64 controlli con un
-    motore finto, e tre errori messi apposta nel codice (nessuna tolleranza
-    del 3%, profili uguali non saltati, prove lente non fermate) vengono presi
-    ognuno dal suo controllo; `test/calibration_e2e.py` passa i suoi 19
+    Provato qui: `test/calibration_test.cpp` passa i suoi 68 controlli con un
+    motore finto, e sette errori messi apposta nel codice vengono presi
+    ognuno dal suo controllo: nessuna tolleranza del 3%, profili uguali non
+    saltati, prove lente non fermate, nessuna tolleranza di 2 punti sul
+    picco, i 2 punti esatti esclusi, il primo passo contato per intero,
+    nessuna stima dei passi mancanti; `test/calibration_e2e.py` passa i suoi 18
     controlli con `sd-cli` e `sd-server` veri e il modello sintetico, in circa
     3 minuti, e da ora gira nei Fork tests. Con il modello sintetico, 64x64 e
     20 passi sulla CPU, la calibrazione ha stimato "circa 36 s" e
-    l'esecuzione vera ha richiesto 36,4 s. **Non provato**: GPU vere (sulla
-    macchina dei test c'è solo la CPU, dove il modello sta largo e si prova
-    solo `max`) e Windows.
+    l'esecuzione vera ha richiesto 36,4 s. Sulla macchina dei test c'è solo
+    la CPU, dove il modello sta largo e si prova solo `max`.
+
+    Provato su una GPU vera, su Windows, il 12 dicembre 2026, con
+    `scripts/prova_calibrazione.ps1`: tre esecuzioni della stessa richiesta,
+    con `auto`, con `calibrate` che misura e con `calibrate` che riusa le
+    misure, e un riepilogo con i tempi, la memoria della GPU letta da
+    `nvidia-smi` e le scelte. Portatile con RTX 3060 Laptop da 6 GB e 16 GB di
+    RAM, di cui 6,5 GiB liberi alla partenza; zip CUDA + Vulkan del commit
+    b8b399e; Pony Diffusion V6 XL (6,5 GiB) con il VAE sdxl-vae-fp16-fix,
+    1024x1024 e 25 passi. `auto` ha scelto `lite`: 283,5 s. La calibrazione ha
+    provato `lite` (11,76 s a passo), `lite+offload` (6,45 s), `lite-hybrid`
+    (9,38 s) e `lite-disk` (9,42 s), e ha fermato `lite-cpu` dopo 192,5 s. Con
+    tutti la RAM è arrivata al 94-95%, perché le altre applicazioni ne
+    tenevano già più di metà: nessun profilo è rimasto sotto il 90%, e ha
+    vinto il picco più basso, `lite-disk` (93,7%). Il riuso con `lite-disk` ha
+    richiesto 216,8 s, contro una stima di circa 242 s: il 24% meno di
+    `auto`. `lite+offload` sarebbe stato il più veloce (circa 171 s stimati),
+    con un picco di RAM più alto di meno di un punto (94,6%). L'esecuzione che
+    ha misurato, prove comprese, è durata 614,9 s. Da questa prova vengono le
+    due regole descritte sopra, i picchi entro 2 punti e la stima dei passi
+    mancanti: con le stesse misure vince `lite+offload`, e `lite-cpu` si
+    ferma circa un minuto prima, verso i 130 s invece che a 192,5 s.
+30. **I tasselli partono prima che la memoria finisca** — la decodifica VAE
+    aveva già un piano B a tasselli, ma scattava solo dopo un'allocazione
+    fallita in modo pulito. Quando la stima superava la memoria libera del
+    device, il motore tentava lo stesso ("Continuing with the backend
+    allocation"): su Windows il driver NVIDIA mette l'allocazione nella
+    memoria condivisa, lenta, e un'allocazione successiva può chiudere il
+    processo (`CUDA error: out of memory` in `cuMemSetAccess`). È successo
+    il 13 dicembre 2026 con un secondo passaggio a 2688x1536 su una RTX
+    3060 Laptop da 6 GB: la decodifica finale chiedeva 12,2 GB con 4,1 GB
+    liberi. La codifica, che il secondo passaggio usa per riportare
+    l'immagine ingrandita nel latente, non aveva nessun piano B, e nella
+    stessa prova ha impiegato 44 s nella memoria condivisa. Ora un
+    tentativo che ha ancora tasselli più piccoli davanti è "recuperabile":
+    il controllo preventivo lo fa fallire prima dell'allocazione quando la
+    stima supera la memoria libera (`src/weights/residency_capacity.cpp`),
+    e decodifica e codifica riprovano dimezzando i tasselli fino a 4x4
+    latenti (`src/dgl/models/vae.cpp`, `src/dgl/models/vae_tile_retry.*`,
+    `src/core/backend_fit.*`). L'ultimo tentativo, con i tasselli più
+    piccoli, prova l'allocazione come prima. La stessa regola vale per le
+    richieste recuperabili che c'erano già: i tasselli di token, e
+    l'unione delle LoRA a gruppi di più tensori; un gruppo di un tensore
+    solo non ha un tentativo più leggero e prova l'allocazione come prima
+    (`src/model/adapter/lora_merge.cpp`). `--vae-tiling` resta per
+    chiedere i tasselli da subito.
+
+    Provato qui: `test/memory_guard_engine_test.cpp` (una richiesta
+    recuperabile a cui manca la memoria del device fallisce prima
+    dell'allocazione, dopo aver liberato quello che può; una senza piano B
+    prova ancora l'allocazione) e il nuovo `test/vae_tile_retry_test.cpp`
+    (quali tentativi hanno ancora tasselli più piccoli davanti, e con quali
+    tasselli riprova una codifica rimasta senza memoria). Un secondo
+    passaggio sulla CPU con il modello sintetico passa dalla codifica come
+    prima. Sulla CPU il controllo preventivo non c'è: la prova vera è sulla
+    GPU, con il secondo passaggio senza `--vae-tiling`.
+31. **Il guardiano dei passi (`--step-guard`)** — una generazione può finire
+    solo male per due motivi che si vedono già durante i passi. La previsione
+    del modello può smettere di essere un numero (NaN o infinito: un modello o
+    una LoRA rotti, pesi che traboccano in fp16, una `--cfg-scale` altissima),
+    e da lì ogni passo calcola altro rumore fino a un'immagine nera. Oppure,
+    in una txt2img molto sopra la risoluzione per cui il modello è addestrato,
+    o con `--cfg-scale 1` su un modello che ha bisogno della guida, l'immagine
+    resta una superficie quasi uniforme. In tutti e due i casi il motore
+    andava fino in fondo e consegnava l'immagine rovinata: una 3840x2160
+    diretta con Pony e cfg 1 calcola 153 s per una superficie grigia. Ora un
+    osservatore del campionamento guarda ogni passo
+    (`src/dgl/ops/step_guard_observer.*`, con le decisioni in
+    `src/runtime/step_guard.*`; l'aggancio è una riga in
+    `src/dgl/ops/sampling.cpp`):
+
+    - una previsione con NaN o infinito ferma subito la generazione;
+    - in una txt2img di almeno 8 passi, dal 40% dei passi in poi, tre passi di
+      fila con un contrasto sotto 12 fermano la generazione. Il contrasto è la
+      deviazione standard dei colori dell'anteprima rapida della previsione
+      (la stessa di `--preview proj`), da 0 a 255. img2img, inpaint, modifiche
+      con immagini di riferimento e video non si giudicano sul contrasto,
+      perché lì un'immagine uniforme può essere quella giusta;
+    - un passo che dura almeno tre volte la mediana dei passi prima, e almeno
+      2 secondi di più, dà un avviso con il tempo che resta; il primo passo,
+      che paga il riscaldamento, non conta. Non ferma niente: di solito vuol
+      dire che la memoria del device è finita in quella condivisa, o che un
+      altro programma usa la GPU.
+
+    Un VAE che trabocca mentre decodifica non si vede qui, perché la
+    decodifica viene dopo l'ultimo passo. Una generazione fermata finisce con
+    il codice d'errore `step_guard` (`SD_ERROR_STEP_GUARD`, aggiunto in fondo
+    all'elenco dell'API) e un messaggio che dice il passo, il motivo e cosa
+    cambiare. `sd-server` risponde `422` e non lo conta come un guasto: non
+    ricarica il modello e non scende di profilo, perché un profilo più
+    leggero darebbe la stessa immagine. `--step-guard warn` lascia finire la
+    generazione e avvisa una volta per motivo; `--step-guard off` lascia ogni
+    generazione com'è in upstream. Sul server l'opzione è `"step_guard"`
+    nella richiesta (anche fra i valori di default di `img_gen` e `vid_gen`),
+    nell'API C `sd_opt_set_string(opt, "step_guard", ...)`. Gli script DGL,
+    che l'opzione non ce l'hanno, hanno la prima e l'ultima regola. Dettagli
+    in [performance.md](./guides/performance.md#stop-runs-that-can-only-end-badly---step-guard).
+
+    La soglia 12 viene da una taratura su una GPU vera, il 14 dicembre 2026
+    (RTX 3060 Laptop da 6 GB, Pony V6 XL q8_0 con il VAE sdxl-vae-fp16-fix,
+    seme 42, anteprima a ogni passo): dal 40% dei passi in poi un'immagine
+    normale a 1024x1024 con cfg 7 è rimasta fra 27,96 e 35,33, un "bianco su
+    bianco" (il caso uniforme più difficile) fra 19,88 e 24,08, la 3840x2160
+    diretta con cfg 1 fra 6,12 e 8,05. Con la soglia a 12 la prova grande si
+    ferma al passo 7 di 12 e le altre due arrivano in fondo.
+
+    Provato qui: `test/step_guard_test.cpp` (41 controlli, senza modello né
+    GPU; tredici errori messi apposta nelle regole, uno alla volta, vengono
+    presi tutti) e `test/step_guard_e2e.py` (14 controlli con `sd-cli` e
+    `sd-server` veri e una copia del modello sintetico con `+inf` nel bias
+    dell'uscita della UNet, circa 2 minuti su CPU; gira nei Fork tests).
+    Senza la riga in `sampling.cpp` falliscono i 5 controlli della
+    generazione avvelenata, con la riga passano tutti, e una generazione
+    normale, `heun`, un img2img e un secondo passaggio restano come prima.
+    `test/server_recovery_test.cpp` controlla il `422` e che il server non
+    segni un guasto: con il codice del server di prima i due controlli nuovi
+    falliscono.
+32. **Il guardiano di partenza** — una txt2img molto sopra la misura su cui è
+    addestrato il modello perde la composizione. SDXL e Pony hanno imparato a
+    comporre intorno a 1 megapixel; a 3840x2160 (8 megapixel) compongono come
+    se fossero tante immagini piccole: soggetti ripetuti, una scena che si
+    allontana dal prompt, oppure la superficie piatta della voce 31. Ora,
+    prima di costruire il programma, `generate_images` chiama
+    `apply_resolution_plan` (`src/api/resolution_plan.*`): sopra 1,5 volte i
+    pixel nativi (512x512 per SD 1.x, 768x768 per SD 2.x, 1024x1024 per SDXL
+    e SD3, 1328x1328 per Qwen Image; per Flux e Chroma sopra il doppio di
+    1024x1024) la richiesta si compone alla misura nativa, con le stesse
+    proporzioni e sul multiplo del modello, e arriva a quella chiesta con il
+    secondo passaggio che il motore ha già (`--hires`): Lanczos, forza 0,45,
+    il 60% dei passi. 3840x2160 su Pony parte da 1344x768, una delle misure
+    su cui è addestrato SDXL, e fa 15 passi di secondo passaggio su 25. La
+    composizione si decide nel primo passaggio; il secondo tiene soggetto,
+    posa e inquadratura e ridisegna i dettagli. Una riga del log dice cosa è
+    successo e che `--step-guard off` lascia la richiesta com'è.
+
+    Restano come sono img2img e inpaint, le modifiche con immagini di
+    riferimento, le richieste con un'immagine di controllo, quelle che
+    chiedono già `--hires`, le famiglie che il guardiano non conosce (fra
+    cui Anima, Z-Image, i modelli Flux di controllo e quelli senza VAE) e i
+    valori del secondo passaggio che chi chiama ha dato (`--hires-upscaler`,
+    `--hires-steps`, `--hires-denoising-strength`). Con `--step-guard warn`
+    la richiesta va com'è e il log suggerisce le opzioni; con `off` niente.
+    Oltre 4 volte di ingrandimento il log consiglia un modello di upscaling.
+    Con `--cfg-scale 1` o meno, SD 1.x, SD 2.x, SDXL e SD3 hanno un avviso,
+    perché la guida di cui hanno bisogno è spenta (i modelli fatti per
+    quella guida, come Turbo, Lightning, LCM e DMD, possono ignorarlo).
+    Nello stesso cambio il contrasto della voce 31 non si giudica più nelle
+    modifiche con immagini di riferimento.
+
+    Provato qui: `test/resolution_plan_test.cpp` (27 controlli, senza modello
+    né GPU, anche sul piano applicato alla richiesta con la definizione vera
+    di SDXL; ventuno errori messi apposta nel piano, uno alla volta, vengono
+    presi tutti) e due controlli nuovi in `test/step_guard_e2e.py`: una
+    640x640 con il modello sintetico SD 1.x si compone a 512x512 e arriva a
+    640x640 con il secondo passaggio, tenendo l'upscaler dato da riga di
+    comando, e `--cfg-scale 1` dà l'avviso senza fermare niente. Senza la riga
+    in `generation.cpp` i due controlli falliscono, con la riga passano tutti.
+    Un terzo controllo nuovo, per la voce 31, prova che una richiesta
+    sincrona (`/sdapi/v1/txt2img`) fermata dal guardiano riceve `422` con il
+    codice `step_guard`, come dicono ora le tabelle degli errori di
+    `examples/server/api.md` e di [convivenza_applicazioni.md](./convivenza_applicazioni.md).
+    La prova sulla GPU è nella voce 33.
+33. **La forza del secondo passaggio scende con l'ingrandimento** — la
+    ricetta della voce 32 è stata provata sul PC di Francesco il 14 dicembre
+    2026, con la release attuale e le opzioni scritte a mano (RTX 3060 Laptop
+    da 6 GB, Pony V6 XL q8_0 con il VAE sdxl-vae-fp16-fix, seme 42, una scena
+    anime con un castello e una donna vestita di bianco su una collina:
+    1344x768, poi 3840x2176 con 15 passi Lanczos). La composizione resta e
+    nessun soggetto si sdoppia, ma a forza 0,45 il castello al centro torna
+    diverso (più scuro e gotico, pieno di guglie, senza la porta) e la luce
+    diventa più fredda. Con la stessa immagine di partenza e forze più basse:
+
+    | forza | immagine intera a 96x54 (correlazione / SSIM) | castello (correlazione / SSIM) | spostamento medio del colore (R / B) |
+    |---|---|---|---|
+    | 0,45 | 0,964 / 0,892 | 0,888 / 0,487 | −6,5 / +5,2 |
+    | 0,35 | 0,979 / 0,933 | 0,916 / 0,542 | −3,9 / +4,4 |
+    | 0,30 | 0,984 / 0,948 | 0,925 / 0,568 | −3,0 / +3,7 |
+
+    A 0,35 e a 0,30 le torri principali restano quelle del primo passaggio e
+    il secondo passaggio aggiunge ancora dettaglio; a 0,30 cambia meno anche
+    il centro del castello. Ora la forza del piano è 0,45 fino a due volte la
+    misura (in lato) e sopra è 0,9 diviso l'ingrandimento, mai sotto 0,25: per
+    3840x2160 da 1344x768 (2,83 volte) è 0,32, fra le due forze provate. Una
+    forza data con `--hires-denoising-strength` resta quella. Il tempo non
+    dipende dalla forza: 39 s per il primo passaggio da solo, 379-387 s con il
+    secondo, di cui circa 290 s per i 15 passi a 3840x2176 (circa 19 s l'uno:
+    la UNet chiedeva 3,8 GB con 3,2 liberi e la release è andata avanti nella
+    memoria condivisa).
+
+    Provato qui: `test/resolution_plan_test.cpp` (29 controlli). I tre nuovi
+    (0,45 fino a due volte, 0,32 per 3840x2160, mai sotto 0,25) falliscono con
+    il codice di prima, e quattro errori messi apposta nella regola vengono
+    presi tutti.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -2807,11 +3019,14 @@ stessa GPU (scenari in [convivenza_applicazioni.md](./convivenza_applicazioni.md
 sezione 5), prova di `termico.py` su una GPU NVIDIA reale e su Windows e del
 guardiano della guida sugli agenti con una GPU vera sotto carico, test su
 CUDA/Vulkan e su Windows (il ramo Windows della
-memoria di sistema è stato solo controllato nella sintassi), prova della salute
+memoria di sistema ha girato solo nella calibrazione della voce 29), prova della salute
 dei device (voce 26) su GPU vere, con uno split a livelli fra la scheda
 discreta e la GPU integrata e `termico.py --segnala` su una NVIDIA reale,
 taratura dei valori della salute dei device, taratura delle
-soglie di `--profile auto` e dei preset della sezione 3.6, prova di
-`--profile calibrate` su una GPU vera dove il modello non sta (voce 29), e il livello di
+soglie di `--profile auto` e dei preset della sezione 3.6, prova dei tasselli
+automatici (voce 30) su una GPU vera con poca memoria, prova del guardiano dei
+passi e del guardiano di partenza (voci 31 e 32) con un motore nuovo su una GPU
+vera (la soglia è tarata lì, ma le generazioni si sono fermate e ripianificate
+davvero solo sulla CPU), e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).

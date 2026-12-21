@@ -160,7 +160,12 @@ without `--vae-tiling`. Supported video VAEs first try temporal tiling; spatial
 retries use at most 256-pixel tiles initially and then halve the effective tile
 dimensions down to the minimum size. Each spatial retry must reduce the effective
 tile size. These runtime adjustments do not change the caller's parameters.
-Execution failures are not retried, and encoding has no automatic OOM retry.
+Execution failures are not retried. Encoding retries the same way, with spatial
+tiles only. While a smaller tile is still possible, an attempt whose device memory
+estimate exceeds the free device memory fails before allocating and goes straight
+to the retry: on Windows the driver would otherwise place the allocation in shared
+system memory, which is slow and can abort the process later. The last attempt,
+with the smallest tiles, still tries the allocation.
 
 `--temporal-tiling` remains independent of spatial tiling. The original MiniMax-H3
 video VAE uses spatial tiling (256x256 pixels and 25% overlap by default) and its own
@@ -168,6 +173,47 @@ temporal windows. With `--vae-tiling`, its overlap follows `--vae-tile-overlap` 
 explicit spatial sizes are honored. [Sol-H3-VAE](../models/minimax_h3.md#sol-h3-vae-decoding)
 decodes the whole clip by default and supports opt-in spatial and block-aligned
 temporal tiling. Tiling may affect output quality.
+
+## Stop runs that can only end badly (`--step-guard`)
+
+The step guard is on by default (`--step-guard on`, generation option `step_guard`) and works in two places.
+
+Before the run starts, it looks at the size. A model learns to compose a scene at the size it is trained for, and
+a text to image request far above that size tends to lose the composition (repeated subjects, a scene that drifts
+from the prompt) or to come out flat. Such a request is composed at the native size with the same proportions and
+brought to the size asked with a second pass (`--hires`, Lanczos, 60% of the steps). The second pass keeps the
+subject, the pose and the framing and redraws the details. Its strength is 0.45 up to twice the size; above that,
+0.45 lets it redraw too much (on Pony, at 2.8 times, a castle came back with other towers), so the strength is 0.9
+divided by the enlargement, never below 0.25. 3840x2160 on SDXL starts from 1344x768 and gets strength 0.32. A
+lower `--hires-denoising-strength` keeps the result closer to the first image. The plan applies above 1.5 times the native
+pixels (512x512 for SD 1.x, 768x768 for SD 2.x, 1024x1024 for SDXL and SD3, 1328x1328 for Qwen Image) and above
+twice 1024x1024 for Flux and Chroma. Other families, image to image, inpainting, edits with reference images,
+requests with a control image and requests that already ask for `--hires` are left as asked, and second-pass
+options given with the request (`--hires-upscaler`, `--hires-steps`,
+`--hires-denoising-strength`) are kept. With `--cfg-scale 1` or less, SD 1.x, SD 2.x, SDXL and SD3 get one
+warning, because the guidance they need is then turned off.
+
+During the run, every sampling step is watched:
+
+- A prediction with invalid values (NaN or infinity) stops the run at once, because the image would come out
+  black. Common causes are a broken model or LoRA, weights that overflow in fp16, a very high `--cfg-scale`, or
+  a `--type` that loses too much precision. A VAE that overflows while decoding is not caught here: decoding
+  comes after the last step.
+- In a text to image run of 8 steps or more, a prediction that keeps almost no contrast for 3 steps in a row,
+  from 40% of the steps on, stops the run, because it would come out as a flat colour. The contrast is the
+  standard deviation of the quick `proj` preview, and the limit is 12 levels of 255: on an RTX 3060 with Pony V6
+  XL a normal picture kept 28 or more, a white sheet on a white table 19.9, and 3840x2160 generated directly with
+  `--cfg-scale 1` at most 8.1. Image to image, inpainting, edits with reference images and video are not judged
+  on contrast.
+- A step at least three times slower than the median of the earlier ones, and at least 2 s slower, gives one
+  warning with the time left: device memory has probably spilled into shared system memory, or another program
+  is using the GPU.
+
+A stopped run fails with the error code `SD_ERROR_STEP_GUARD` (`step_guard`) and a message that says what to
+change; sd-server answers 422 and does not retry with a lighter profile. `--step-guard warn` only reports: a
+request far above the native size runs as asked and the log suggests the options of the plan. `--step-guard off`
+leaves every request and every run as upstream does. DGL scripts, which have no such option, get no plan and the
+first and the last rule of the run.
 
 ## Offload weights to the CPU to save VRAM without reducing generation speed.
 
@@ -408,8 +454,10 @@ The profiles tried follow the same estimate as `auto`:
 When none of them stays under the limit (or they run out of memory), the lighter
 levels of the [server ladder](#more-levels-for-the-server) are tried one at a time
 down to `lite-cpu`, at most six trials in all; without a GPU the ladder stops at
-`lite-disk`. Options given on the command line win, as with every profile, and a
-profile they make identical to one already tried is skipped.
+`lite-disk`. If none stays under the limit even then, the fastest of those whose peak
+is within 2 points of the lowest is kept: so small a difference can come from the
+other programs alone. Options given on the command line win, as with every profile,
+and a profile they make identical to one already tried is skipped.
 
 A trial is the request as given (the same size, frames, images and LoRAs) with one
 image and at most 4 steps; a request of 4 steps or fewer runs whole. The model files
@@ -418,8 +466,11 @@ trial finds them in the cache of the system and none is slowed by the disk alone
 The time of the whole request is the time of the trial plus the missing steps at the
 median pace of the trial, leaving out the first step of each pass, which pays for
 the warm-up; a profile up to 3% slower wins when its memory peak is lower. A trial
-that has already taken longer than the whole request takes with the fastest profile
-so far is stopped, since it can no longer win. A failure that no profile gets around
+is stopped as soon as it is bound to take longer than the whole request takes with
+the fastest profile so far, since it can no longer win: when its time, plus the steps
+it still has to run at the pace of its steps so far, passes that. After the first step
+of a pass, which pays for the warm-up, the steps still to run count at half its time.
+A failure that no profile gets around
 (a model file that cannot be read, an invalid option) ends the calibration with that
 error.
 
@@ -440,11 +491,12 @@ or `~/.cache/stable-diffusion.cpp` elsewhere), or in the file given with
 `--calibration-file`. The next run uses them without trials as long as the build of
 the engine, the devices and their total memory, the total RAM, the model files (path,
 size and modification time), the shape of the request (mode, size, frames, images,
-LoRAs, guidance) and the context options stay the same. The number of steps and the
-limit are not part of that: the choice is made again from the saved figures, so the
-same measurements serve a request of 20 steps and one of 30. `--recalibrate` measures
-again; it is worth doing after closing or opening an application that holds much
-memory. When a run of `sd-cli` that followed a calibration runs out of memory, or a
+LoRAs, guidance) and the context options stay the same. The number of steps is not
+part of that: the choice is made again from the saved figures, so the same
+measurements serve a request of 20 steps and one of 30. `--memory-guard`, which also
+sets the limit, is a context option, so another value runs the trials again.
+`--recalibrate` measures again; it is worth doing after closing or opening an
+application that holds much memory. When a run of `sd-cli` that followed a calibration runs out of memory, or a
 backend fails, the measurements of that request are forgotten and the next run
 measures again. The file keeps the 32 most recent requests.
 
@@ -459,6 +511,30 @@ defaults of the engine.
 
 A calibration costs a few short runs, each loading the model: on a machine where the
 model does not fit, about four trials.
+
+On a laptop with an RTX 3060 of 6 GB and 16 GB of RAM, more than half of it held by
+other programs, an SDXL checkpoint of 6.5 GiB at 1024x1024 and 25 steps:
+
+```
+  lite             51.3 s for 4 steps, 11.76 s a step, GPU 84%, RAM 95% -> about 298 s for 25 steps
+  lite+offload     35.7 s for 4 steps, 6.45 s a step, GPU 83%, RAM 95% -> about 171 s for 25 steps
+  lite-hybrid      46.0 s for 4 steps, 9.38 s a step, GPU 82%, RAM 95% -> about 243 s for 25 steps
+  lite-disk        44.1 s for 4 steps, 9.42 s a step, GPU 81%, RAM 94% -> about 242 s for 25 steps
+  lite-cpu       stopped after 192.5 s, longer than the whole request takes with the fastest profile
+calibration: lite-disk, the one with the lowest memory peak: no profile stayed under 90% of the memory
+```
+
+Every profile took the RAM over 90%, and that build kept the lowest peak: the run with
+`lite-disk` then took 216.8 s, against 283.5 s with `lite`, the choice of `auto`. The
+run that measured took 615 s, trials included. With the rules described above, the same
+measurements give `lite+offload`, about 171 s, whose peak is less than one point
+higher, and `lite-cpu` stops about a minute earlier, at about 130 s instead of 192.5 s.
+
+On Windows, `scripts/prova_calibrazione.ps1` (also in the CUDA + Vulkan zip of the
+releases) runs one request with `auto`, with `calibrate --recalibrate` and with the
+saved measurements, and writes the times, the GPU memory read by `nvidia-smi`, the
+choices and the estimate next to the real time into one `riepilogo.txt`. Its messages
+are in Italian.
 
 ### More levels for the server
 
