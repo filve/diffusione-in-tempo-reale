@@ -432,26 +432,19 @@ SDHostRegistration::Result SDHostRegistration::acquire(ggml_backend_t backend, g
 #ifdef SD_USE_CUDA
     if (std::strcmp(ggml_backend_reg_name(reg), "CUDA") == 0) {
         // A cached block can outlive the runner and be released on another thread.
-        CUcontext previous = nullptr;
-        if (cuCtxGetCurrent(&previous) != CUDA_SUCCESS)
+        void* previous = nullptr;
+        if (!sd::cuda_driver::current_context(previous))
             return Result::Unavailable;
         ggml_backend_dev_props props{};
         ggml_backend_dev_get_props(dev, &props);
-        cuCtxSetCurrent(previous);
-        CUdevice device;
-        CUcontext context;
-        if (!props.caps.host_buffer || !props.device_id || cuDeviceGetByPCIBusId(&device, props.device_id) != CUDA_SUCCESS ||
-            cuDevicePrimaryCtxRetain(&context, device) != CUDA_SUCCESS)
+        sd::cuda_driver::set_current_context(previous);
+        if (!props.caps.host_buffer || !props.device_id)
             return Result::Unavailable;
-        auto status = cuCtxPushCurrent(context);
-        if (status == CUDA_SUCCESS) {
-            status = cuMemHostRegister(ptr, bytes, CU_MEMHOSTREGISTER_PORTABLE);
-            cuCtxPopCurrent(&context);
-        }
-        if (status != CUDA_SUCCESS) {
-            cuDevicePrimaryCtxRelease(device);
-            return status == CUDA_ERROR_OUT_OF_MEMORY ? Result::OutOfMemory : Result::Unavailable;
-        }
+        void* context         = nullptr;
+        int device            = -1;
+        const auto registered = sd::cuda_driver::register_host_memory(props.device_id, ptr, bytes, context, device);
+        if (registered != sd::cuda_driver::HostRegistration::Registered)
+            return registered == sd::cuda_driver::HostRegistration::OutOfMemory ? Result::OutOfMemory : Result::Unavailable;
         cuda_context_ = context;
         cuda_device_  = device;
     }
@@ -479,14 +472,8 @@ bool SDHostRegistration::release() {
         return false;
 #ifdef SD_USE_CUDA
     if (cuda_context_) {
-        CUcontext context = static_cast<CUcontext>(cuda_context_);
-        if (cuCtxPushCurrent(context) != CUDA_SUCCESS)
+        if (!sd::cuda_driver::unregister_host_memory(cuda_context_, cuda_device_, address_))
             return false;
-        const auto status = cuMemHostUnregister(address_);
-        cuCtxPopCurrent(&context);
-        if (status != CUDA_SUCCESS)
-            return false;
-        cuDevicePrimaryCtxRelease(cuda_device_);
         cuda_context_ = nullptr;
     }
 #endif

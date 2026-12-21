@@ -2667,6 +2667,24 @@ sincronizzazioni future.
     fallimento prima dell'allocazione dentro la codifica di upstream,
     SageAttention, gli shader BF16 di Vulkan) e le build CUDA, ROCm,
     Windows e macOS, che fa la CI della PR verso master.
+
+    La PR verso master ha poi trovato quello che una build per CPU non
+    compila: la memoria host bloccata di upstream (#2615) chiama il driver
+    CUDA direttamente (`cuMemHostRegister` e il contesto primario del
+    device), mentre il fork lo carica a run time (`src/core/cuda_driver.cpp`,
+    perché la libreria parta anche senza un driver NVIDIA), e la build CUDA
+    per Windows si fermava in `ggml_extend_backend.cpp`, che non include più
+    `cuda.h`. Il caricatore impara a bloccare e sbloccare la memoria
+    (`register_host_memory()`, `unregister_host_memory()`), con gli stessi
+    passi di upstream, e cerca i nomi che l'header lega: `cuMemHostRegister_v2`,
+    perché il driver esporta ancora il vecchio `cuMemHostRegister`, con
+    argomenti diversi. `test/cuda_driver_test.sh` ha bisogno solo degli
+    header CUDA: compila i sorgenti che `CMakeLists.txt` compila con
+    `SD_USE_CUDA` e prova il caricatore contro un driver finto, che esporta
+    solo i nomi dell'header, e senza driver (23 controlli). Prima della
+    correzione fallisce come la CI, e con un nome vecchio falliscono i
+    controlli del driver finto. La CI del fork lo fa girare con gli header
+    della wheel `nvidia-cuda-runtime-cu12` di NVIDIA.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
