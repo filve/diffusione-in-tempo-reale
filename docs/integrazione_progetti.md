@@ -2750,6 +2750,23 @@ sincronizzazioni future.
     tornano a provare l'allocazione: se su Windows finissero nella memoria
     condivisa, la regola si rimette con una riga) e le build CUDA, ROCm,
     Windows e macOS, che fa la CI della PR verso master.
+
+    La sincronizzazione 19, fino a `9c4cbc6`, porta un commit di upstream
+    del 22 dicembre 2026: in wav2vec2 i canali vengono resi contigui prima
+    della LayerNorm e all'uscita delle convoluzioni, perché la LayerNorm di
+    Metal li vuole in righe contigue (#2680). Il fork non tocca
+    `src/model/audio/wav2vec2.hpp`: nessun conflitto. Per i caricamenti
+    normali dei pesi la regola che la sincronizzazione 18 ha tolto non
+    torna: tenere fuori dalla memoria condivisa i pesi, e gli altri buffer
+    che non ci stanno, diventa un lavoro a parte.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori e senza avvisi; passano i sedici programmi di
+    `test/`, i test e2e con il modello sintetico (annullamento, 46
+    controlli; guardiano, 70; guardiano dei passi, 17) e
+    `download_e2e.py` (16). **Non provato**: wav2vec2 su Metal, che la CI
+    compila su macOS senza eseguirlo, e le build CUDA, ROCm, Windows e
+    macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
