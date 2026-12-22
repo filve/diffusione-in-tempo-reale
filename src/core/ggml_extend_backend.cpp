@@ -385,8 +385,7 @@ ggml_backend_buffer_type_t sd_backend_dev_host_buffer_type(ggml_backend_dev_t de
     auto type = ggml_backend_dev_host_buffer_type(device);
     if (type != nullptr) {
         const auto owner = ggml_backend_buft_get_device(type);
-        // ggml's Vulkan host buffers are owned by the first device. Its host import
-        // path is disabled when either the first device or the importing device is AMD.
+        // Older external ggml builds return device 0's host buffers even when AMD cannot import them.
         if (owner != device && (sd_backend_is_amd_vulkan(owner) || sd_backend_is_amd_vulkan(device)))
             return nullptr;
     }
@@ -401,6 +400,93 @@ bool sd_backend_is_cuda_family(ggml_backend_t backend) {
     }
     const char* name = ggml_backend_reg_name(reg);
     return std::strcmp(name, "CUDA") == 0 || std::strcmp(name, "ROCm") == 0 || std::strcmp(name, "MUSA") == 0;
+}
+
+bool sd_backend_uses_host_registration(ggml_backend_t backend) {
+    if (!backend)
+        return false;
+    const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+    if (!reg)
+        return false;
+#ifdef SD_USE_CUDA
+    if (std::strcmp(ggml_backend_reg_name(reg), "CUDA") == 0)
+        return true;
+#endif
+#ifdef SD_USE_HIP
+    if (std::strcmp(ggml_backend_reg_name(reg), "ROCm") == 0)
+        return true;
+#endif
+    return false;
+}
+
+SDHostRegistration::Result SDHostRegistration::acquire(ggml_backend_t backend, ggml_backend_buffer_t buffer) {
+    if (address_ || !sd_backend_uses_host_registration(backend) || !buffer ||
+        ggml_backend_buffer_get_type(buffer) != ggml_backend_cpu_buffer_type())
+        return Result::Unavailable;
+    const auto dev   = ggml_backend_get_device(backend);
+    const auto reg   = ggml_backend_dev_backend_reg(dev);
+    void* ptr        = ggml_backend_buffer_get_base(buffer);
+    const auto bytes = ggml_backend_buffer_get_size(buffer);
+    if (!ptr || !bytes)
+        return Result::Unavailable;
+#ifdef SD_USE_CUDA
+    if (std::strcmp(ggml_backend_reg_name(reg), "CUDA") == 0) {
+        // A cached block can outlive the runner and be released on another thread.
+        void* previous = nullptr;
+        if (!sd::cuda_driver::current_context(previous))
+            return Result::Unavailable;
+        ggml_backend_dev_props props{};
+        ggml_backend_dev_get_props(dev, &props);
+        sd::cuda_driver::set_current_context(previous);
+        if (!props.caps.host_buffer || !props.device_id)
+            return Result::Unavailable;
+        void* context         = nullptr;
+        int device            = -1;
+        const auto registered = sd::cuda_driver::register_host_memory(props.device_id, ptr, bytes, context, device);
+        if (registered != sd::cuda_driver::HostRegistration::Registered)
+            return registered == sd::cuda_driver::HostRegistration::OutOfMemory ? Result::OutOfMemory : Result::Unavailable;
+        cuda_context_ = context;
+        cuda_device_  = device;
+    }
+#endif
+#ifdef SD_USE_HIP
+    if (std::strcmp(ggml_backend_reg_name(reg), "ROCm") == 0) {
+        ggml_backend_dev_props props{};
+        ggml_backend_dev_get_props(dev, &props);
+        if (!props.caps.host_buffer)
+            return Result::Unavailable;
+        const auto status = hipHostRegister(ptr, bytes, hipHostRegisterPortable);
+        if (status != hipSuccess) {
+            (void)hipGetLastError();
+            return status == hipErrorOutOfMemory ? Result::OutOfMemory : Result::Unavailable;
+        }
+    }
+#endif
+    address_ = ptr;
+    owner_   = reg;
+    return Result::Success;
+}
+
+bool SDHostRegistration::release() {
+    if (!address_)
+        return false;
+#ifdef SD_USE_CUDA
+    if (cuda_context_) {
+        if (!sd::cuda_driver::unregister_host_memory(cuda_context_, cuda_device_, address_))
+            return false;
+        cuda_context_ = nullptr;
+    }
+#endif
+#ifdef SD_USE_HIP
+    if (cuda_device_ == -1 && hipHostUnregister(address_) != hipSuccess) {
+        (void)hipGetLastError();
+        return false;
+    }
+#endif
+    address_     = nullptr;
+    owner_       = nullptr;
+    cuda_device_ = -1;
+    return true;
 }
 
 static std::string get_default_backend_name() {
@@ -959,6 +1045,10 @@ bool sd_parse_conv_direct_assignment(const std::string& spec, SDBackendAssignmen
     return parse_operation_assignment(spec, assignment, error, true);
 }
 
+bool sd_is_sage_attention(const std::string& type) {
+    return type == "sage" || type == "sage1" || type == "sage2" || type == "sage2++" || type == "sage3";
+}
+
 bool sd_parse_attn_type_assignment(const std::string& spec, SDBackendAssignment* assignment, std::string* error) {
     if (assignment == nullptr) {
         return false;
@@ -968,9 +1058,9 @@ bool sd_parse_attn_type_assignment(const std::string& spec, SDBackendAssignment*
         if (type == "i8") {
             type = "int8";
         }
-        if (type != "auto" && type != "flash" && type != "sage" && type != "int8" && type != "sol" && type != "spark" && type != "off") {
+        if (type != "auto" && type != "flash" && !sd_is_sage_attention(type) && type != "int8" && type != "sol" && type != "spark" && type != "off") {
             if (error != nullptr) {
-                *error = "invalid attention type '" + type + "': expected auto, flash, sage, int8 (i8), sol, spark, or off";
+                *error = "invalid attention type '" + type + "': expected auto, flash, sage, sage1, sage2, sage2++, sage3, int8 (i8), sol, spark, or off";
             }
             return false;
         }
@@ -1009,7 +1099,7 @@ bool sd_parse_attn_type_assignment(const std::string& spec, SDBackendAssignment*
             if (!normalize(setting.second, &type)) {
                 return false;
             }
-            if (setting.first != SDBackendModule::DIFFUSION && (type == "sage" || type == "int8" || type == "sol" || type == "spark")) {
+            if (setting.first != SDBackendModule::DIFFUSION && (sd_is_sage_attention(type) || type == "int8" || type == "sol" || type == "spark")) {
                 if (error != nullptr) {
                     *error = "attention type '" + type + "' is only implemented for the diffusion model, not '" + sd_backend_module_name(setting.first) + "'";
                 }
@@ -1024,7 +1114,7 @@ bool sd_parse_attn_type_assignment(const std::string& spec, SDBackendAssignment*
 
 std::string sd_attn_type_for_module(const SDBackendAssignment& assignment, SDBackendModule module) {
     const std::string type = assignment.get(module);
-    if (module != SDBackendModule::DIFFUSION && (type == "sage" || type == "int8" || type == "sol" || type == "spark")) {
+    if (module != SDBackendModule::DIFFUSION && (sd_is_sage_attention(type) || type == "int8" || type == "sol" || type == "spark")) {
         return "auto";
     }
     return type.empty() ? "auto" : type;

@@ -75,12 +75,12 @@ namespace sd::backend_fit {
                               const AvailableVRAM& available_vram,
                               size_t max_ram_bytes = 0);
 
-    bool prepare_vae_decode_retry_tiling(sd::TilingConfig& tiling_params,
-                                         bool prefer_temporal_tiling,
-                                         ggml_status status,
-                                         int latent_tile_size_w,
-                                         int latent_tile_size_h,
-                                         int scale_factor);
+    bool prepare_vae_tiling_retry(sd::TilingConfig& tiling_params,
+                                  bool prefer_temporal_tiling,
+                                  ggml_status status,
+                                  int latent_tile_size_w,
+                                  int latent_tile_size_h,
+                                  int scale_factor);
 
     // Whether a VAE attempt with these latent tiles still has a lighter retry (smaller tiles, or tiling in time),
     // so that the device memory precheck may fail it instead of trying an allocation that does not fit.
@@ -88,13 +88,6 @@ namespace sd::backend_fit {
                               bool prefer_temporal_tiling,
                               int latent_tile_size_w,
                               int latent_tile_size_h);
-
-    // The encode counterpart of prepare_vae_decode_retry_tiling(), spatial only.
-    bool prepare_vae_encode_retry_tiling(sd::TilingConfig& tiling_params,
-                                         ggml_status status,
-                                         int latent_tile_size_w,
-                                         int latent_tile_size_h,
-                                         int scale_factor);
 
 }  // namespace sd::backend_fit
 

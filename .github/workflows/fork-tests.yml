@@ -67,7 +67,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential ninja-build python3-numpy
+          sudo apt-get install -y build-essential ninja-build python3-numpy libssl-dev
 
       - name: Build
         run: |
@@ -76,6 +76,14 @@ jobs:
 
       - name: Unit-test programs
         run: bash test/run_unit_tests.sh build
+
+      # The CUDA headers alone, from NVIDIA's wheel: enough to compile the code a CUDA build adds and to test the
+      # driver loader against a fake driver, on a runner without a GPU.
+      - name: CUDA code paths and the driver loader
+        run: |
+          python3 -m pip download --no-deps --only-binary=:all: -d "$RUNNER_TEMP/cuda" "nvidia-cuda-runtime-cu12==12.8.*"
+          unzip -q "$RUNNER_TEMP"/cuda/*.whl 'nvidia/cuda_runtime/include/*' -d "$RUNNER_TEMP/cuda"
+          bash test/cuda_driver_test.sh "$RUNNER_TEMP/cuda/nvidia/cuda_runtime/include"
 
       - name: Synthetic SD 1.5 model
         run: python3 test/make_sd15_synth.py "$RUNNER_TEMP/models/sd15_synth.safetensors"
@@ -94,6 +102,9 @@ jobs:
 
       - name: Step guard
         run: python3 test/step_guard_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
+
+      - name: Model downloads of sd-server
+        run: python3 test/download_e2e.py --server build/bin/sd-server
 
       - name: termico.py
         run: python3 test/termico_test.py

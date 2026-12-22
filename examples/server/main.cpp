@@ -378,6 +378,25 @@ int main(int argc, const char** argv) {
             LOG_ERROR("Startup model validation failed: %s", sd_get_last_error());
             return 1;
         }
+        if (ctx_params.eager_load.value_or(false)) {
+            LOG_INFO("Loading startup model before listening");
+            std::string preload_error;
+            GenerationFailure preload_failure;
+            const bool preloaded = keeper.with_context(
+                [&preload_error](sd_ctx_t* ctx) {
+                    if (sd_ctx_preload_models(ctx) == SD_STATUS_OK) {
+                        return true;
+                    }
+                    preload_error = sd_get_last_error();
+                    return false;
+                },
+                preload_failure);
+            if (!preloaded) {
+                LOG_ERROR("Startup model loading failed: %s",
+                          !preload_error.empty() ? preload_error.c_str() : preload_failure.message.c_str());
+                return 1;
+            }
+        }
         if (svr_params.disable_degradation) {
             LOG_INFO("a request that runs out of memory is answered with an error (--disable-degradation)");
         } else if (!keeper.can_step_down()) {
@@ -436,6 +455,7 @@ int main(int argc, const char** argv) {
     }
 
     std::thread async_worker(async_job_worker, std::ref(runtime));
+    std::thread download_worker(download_job_worker, std::ref(runtime));
     guardian.watch([&runtime](const Guardian::State& state) { stop_work_for_guardian(runtime, state.reason); });
 
     SDHttpServer svr(svr_params);
@@ -498,9 +518,14 @@ int main(int argc, const char** argv) {
     {
         std::lock_guard<std::mutex> lock(async_job_manager.mutex);
         async_job_manager.stop = true;
+        for (auto& entry : async_job_manager.jobs)
+            if (entry.second->kind == AsyncJobKind::DglDownload)
+                entry.second->cancel.requested.store(true);
     }
     async_job_manager.cv.notify_all();
+    async_job_manager.download_cv.notify_all();
     async_worker.join();
+    download_worker.join();
     // The guardian outlives the runtime its watcher stops the work of.
     guardian.stop_watching();
     return exit_code;

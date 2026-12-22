@@ -24,6 +24,10 @@ test/*
 !test/server_cancel_e2e.py
 !test/server_guardian_test.cpp
 !test/server_guardian_e2e.py
+!test/download_e2e.py
+!test/cuda_driver_test.cpp
+!test/cuda_driver_test.sh
+!test/fake_cuda_driver.c
 !test/termico_test.py
 !test/agenti_guardiano_test.py
 !test/fuzz_model_loader.py
@@ -54,4 +58,5 @@ preview.png
 .claude/
 CLAUDE.local.md
 .agents/
+/AGENTS.local.md
 .codex/

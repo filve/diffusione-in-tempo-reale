@@ -2553,6 +2553,159 @@ sincronizzazioni future.
     «mask requires a valid uploaded image or init_image». **Non provato**:
     LTX-2.5 con l'audio, che richiede il modello, e le build CUDA, ROCm,
     Windows e macOS, che fa la CI della PR verso master.
+
+    La sincronizzazione 17, fino a `f5917dd`, porta 43 commit di upstream
+    dal 13 al 20 dicembre 2026. I principali:
+    - `sd-server` scarica i modelli che gli script DGL dichiarano con
+      `# model-source:` (#2632): `POST /sdcpp/v1/dgl/models/check` dice
+      quali mancano e `POST /sdcpp/v1/dgl/downloads` li scarica in un job
+      `dgl_download`, su un thread suo, con la velocità nel progresso; dopo
+      un download il catalogo dei modelli si aggiorna. Con `--autodl on` i
+      file mancanti si scaricano anche all'inizio di un job DGL;
+    - anteprime dei job DGL (#2624), file trascinati nei moduli DGL caricati
+      nella cartella degli input (#2670), elenchi e slot di LoRA nei
+      template (#2609), tensori con nome letti dai safetensors negli script
+      (#2666), i template di Pika H3 Flex (#2625) e di Comfy Tatami (#2656);
+    - con `--eager-load`, `sd-server` carica il modello di partenza prima di
+      aprire la porta (#2672, `sd_ctx_preload_models()`);
+    - VAE: la decodifica a tasselli si divide e si ricompone sulla GPU
+      (#2642), e la codifica riprova con tasselli più piccoli quando la
+      memoria non basta (#2556);
+    - pesi: prefetch fra le fasi di esecuzione del modello (#2602), meno
+      sincronizzazioni fra i segmenti (#2638, #2643), niente ricaricamenti
+      inutili sotto pressione di RAM e VRAM (#2639), memoria host bloccata
+      recuperata (#2615), streaming dei pesi sulla GPU più veloce e BF16
+      nativo nelle build Vulkan (#2665; con un `glslc` vecchio la build
+      riesce lo stesso, senza gli shader BF16 nativi), l'auto-fit che non
+      sposta più componenti su una GPU integrata (#2644);
+    - attenzione: SageAttention3 NVFP4 su CUDA, con la scelta esplicita
+      della versione (#2663), SageAttention e attenzione INT8 sulle RDNA di
+      AMD (#2673), GEMM e flash attention più veloci sulle AMD con Vulkan
+      (#2647, #2667, #2668);
+    - correzioni per Krea2 (#2621), Fibo2 (#2627), le LoRA di Anima (#2669),
+      LTXAV con lo split a livelli (#2645), WebP senza perdita a qualità
+      100 (#2611), i tensori F16/BF16 non allineati (#2598) e la scrittura
+      dei safetensors (#2599); `AGENTS.local.md` aggiunge istruzioni locali
+      per gli agenti di una copia del repository.
+
+    Dieci file in conflitto, diciotto blocchi, più qualche adattamento fuori
+    dai conflitti:
+    - VAE: upstream riprova ora anche la codifica con tasselli più piccoli,
+      dentro `VAE::encode()` (`src/model/vae/vae.hpp`), con
+      `prepare_vae_tiling_retry()`, il nuovo nome di
+      `prepare_vae_decode_retry_tiling()`. L'involucro del fork per la
+      codifica (`src/dgl/models/vae_tile_retry.*`, voce 30) non serve più e
+      se ne va con `prepare_vae_encode_retry_tiling()`. Resta il fallimento
+      prima dell'allocazione: `RecoverableCapacity` passa in
+      `src/core/recoverable_capacity.h` e segna ogni tentativo, nella
+      decodifica e ora dentro la codifica di upstream, finché
+      `vae_tiles_can_shrink()` vede tasselli più piccoli. La decodifica
+      prende anche l'uscita `packed` di upstream;
+    - motore: `execute_segment()` prende il `defer_sync` di upstream e
+      tiene i thread della CPU che la salute dei device concede; il
+      controllo del device escluso resta prima di ogni segmento;
+    - residenza: la stima di upstream per Vulkan, che conta la memoria
+      liberata prima che il driver la mostri, vale solo per una richiesta
+      che il driver dice ancora non entrare; una richiesta che entra
+      aspetta la memory guard, come prima, altrimenti su Vulkan la guardia
+      si sarebbe fermata al primo blocco liberato. La quota di RAM che la
+      salute dei device lascia ai pesi passa nel controllo che upstream ha
+      spostato in `PrefetchReservations::fits_system()`, e vale anche per
+      la lettura di un modello intero del prefetch nuovo (`start_model()`);
+    - server: il thread dei download di upstream usa il gettone di
+      annullamento del fork (`job.cancel`), e un download finito sveglia
+      chi aspetta la fine del job (`?wait=`). Il guardiano fermava «il
+      primo job in generazione»: con i download, che girano accanto alle
+      generazioni, poteva essere un download, annullato come se l'avesse
+      chiesto il client. Ora ferma solo le generazioni: i download non
+      usano né i device né il contesto. Uno script DGL con `--autodl on`
+      scarica i modelli mancanti prima di prendere il contesto del custode,
+      come prima, con la velocità e l'aggiornamento del catalogo di
+      upstream. `--eager-load` carica il modello di partenza attraverso il
+      custode (`ContextKeeper::with_context()`), dopo la scala dei profili
+      e il controllo del modello; un errore ferma l'avvio, come in
+      upstream. `ServerModels` resta senza il contesto di upstream: lo
+      tiene il custode;
+    - guide: `backend.md` tiene il paragrafo del fork sulle più GPU e prende
+      le «altre GPU discrete» e la nota di upstream sui buffer host bloccati
+      con Vulkan; `performance.md` tiene la ripresa della codifica di
+      upstream e il fallimento prima dell'allocazione del fork, che ora vale
+      per decodifica e codifica.
+
+    Nei 39 file cambiati sia dal fork sia da upstream, delle 3647 righe
+    aggiunte dal fork mancano solo quelle sostituite qui sopra, e non torna
+    nessuna riga che il fork aveva tolto; delle 1392 righe aggiunte da
+    upstream mancano solo quelle adattate al custode e al gettone del fork.
+
+    Test nuovi: `test/download_e2e.py` (16 controlli, senza modello: un
+    server HTTPS locale, con un certificato fatto dal test, manda i file a
+    pezzi) prova il download, il guardiano che lo lascia finire,
+    l'annullamento con `?wait=` e un job DGL che con `--autodl on` scarica
+    il file del suo script e poi lo legge, sul contesto temporaneo del
+    custode; con il guardiano di prima tre controlli falliscono (il
+    download finisce «cancelled», «job cancelled by client»). La CI del fork lo fa girare e installa `libssl-dev`, senza il
+    quale `sd-server` non scarica niente. `vae_tile_retry_test` prova la
+    ripresa di upstream e controlla che `vae_tiles_can_shrink()` e
+    `prepare_vae_tiling_retry()` vadano d'accordo su 25 600 casi (fino a
+    80×80 latenti, con e senza il tempo); con un minimo di 2 invece di 4 in
+    `vae_tiles_can_shrink()` il controllo fallisce.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori, e gli unici sette avvisi sono nel sottomodulo
+    `ggml/` nuovo; gli undici sorgenti toccati dall'unione superano il
+    controllo della sintassi di clang 18 (i suoi avvisi
+    `-Winconsistent-missing-override` in `src/model/vae/` sono di codice di
+    upstream); passano i sedici programmi di `test/`, i test e2e con il
+    modello sintetico (annullamento, 46 controlli; guardiano, 70; agenti,
+    91; calibrazione, 18; guardiano dei passi, 17), `download_e2e.py` (16),
+    `termico_test.py` (161), `security_smoke.sh` (19) e il test del
+    pacchetto Windows; il catalogo dei built-in DGL è aggiornato. Prova a
+    mano di `--eager-load` con il modello sintetico: il server scrive
+    «Loading startup model before listening», legge i 1130 tensori prima di
+    aprire la porta, e la generazione dopo non ne legge nessuno. **Non
+    provato**: una GPU reale (la decodifica a tasselli sulla GPU, il
+    fallimento prima dell'allocazione dentro la codifica di upstream,
+    SageAttention, gli shader BF16 di Vulkan) e le build CUDA, ROCm,
+    Windows e macOS, che fa la CI della PR verso master.
+
+    La PR verso master ha poi trovato quello che una build per CPU non
+    compila: la memoria host bloccata di upstream (#2615) chiama il driver
+    CUDA direttamente (`cuMemHostRegister` e il contesto primario del
+    device), mentre il fork lo carica a run time (`src/core/cuda_driver.cpp`,
+    perché la libreria parta anche senza un driver NVIDIA), e la build CUDA
+    per Windows si fermava in `ggml_extend_backend.cpp`, che non include più
+    `cuda.h`. Il caricatore impara a bloccare e sbloccare la memoria
+    (`register_host_memory()`, `unregister_host_memory()`), con gli stessi
+    passi di upstream, e cerca i nomi che l'header lega: `cuMemHostRegister_v2`,
+    perché il driver esporta ancora il vecchio `cuMemHostRegister`, con
+    argomenti diversi. `test/cuda_driver_test.sh` ha bisogno solo degli
+    header CUDA: compila i sorgenti che `CMakeLists.txt` compila con
+    `SD_USE_CUDA` e prova il caricatore contro un driver finto, che esporta
+    solo i nomi dell'header, e senza driver (23 controlli). Prima della
+    correzione fallisce come la CI, e con un nome vecchio falliscono i
+    controlli del driver finto. La CI del fork lo fa girare con gli header
+    della wheel `nvidia-cuda-runtime-cu12` di NVIDIA.
+
+    La revisione di Copilot sulla PR ha trovato altri tre punti, tutti
+    veri. `sd_ctx_preload_models()`, nuova di upstream, non registrava il
+    codice d'errore del fork (`sd_get_last_error_code()` restava al
+    fallimento di prima) e costruiva il programma di preload prima di
+    attivare la regola di accesso ai file, mentre con più GPU il piano
+    dell'auto-fit del fork legge lì le intestazioni dei modelli: ora fa
+    come `sd_ctx_create()` e come le generazioni, e `test/api_robustness.cpp`
+    prova i suoi codici d'errore. Il terzo era la stima di Vulkan nella
+    residenza: quando bastava a far entrare la richiesta, si partiva senza
+    sentire la memory guard. Aggiungere il controllo della guardia, come
+    proponeva la revisione, non bastava: la guardia legge gli stessi numeri
+    del driver in ritardo, e avrebbe tolto dalla VRAM tutti i pesi che
+    poteva. Ora la guardia conta i byte liberati che il driver non mostra
+    ancora (`DeviceMemoryRequest::unreported_free_bytes`), senza contare
+    due volte quelli che mostra già; la liberazione continua finché resta
+    sopra la soglia, e se i blocchi finiscono la richiesta parte con
+    l'avviso, come sul percorso normale. `device_reports_frees_late()` è
+    virtuale perché `test/memory_guard_engine_test.cpp` possa simulare un
+    device così: tre dei controlli nuovi falliscono con il codice di prima,
+    e quello sul doppio conteggio senza la sua correzione.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non
@@ -2872,6 +3025,11 @@ sincronizzazioni future.
     passaggio sulla CPU con il modello sintetico passa dalla codifica come
     prima. Sulla CPU il controllo preventivo non c'è: la prova vera è sulla
     GPU, con il secondo passaggio senza `--vae-tiling`.
+
+    Dalla sincronizzazione 17 (voce 25) la codifica riprova con la ripresa
+    che upstream ha aggiunto dentro `VAE::encode()`, e
+    `src/dgl/models/vae_tile_retry.*` non c'è più: del fork resta il segno
+    di tentativo recuperabile, ora in `src/core/recoverable_capacity.h`.
 31. **Il guardiano dei passi (`--step-guard`)** — una generazione può finire
     solo male per due motivi che si vedono già durante i passi. La previsione
     del modello può smettere di essere un numero (NaN o infinito: un modello o
