@@ -190,6 +190,9 @@ namespace sd::weights {
         void clear_resolved() { resolved_tensor_states_.clear(); }
         // The capacity steps of a reservation and the memory guard are virtual so that
         // test/memory_guard_engine_test.cpp can script them without a device.
+        // Frees on this device show in its memory reports only later (Vulkan heap usage), so a reservation
+        // estimates them from its own accounting.
+        virtual bool device_reports_frees_late(const DeviceMemoryRequest& request, const DeviceMemoryCapacity& capacity) const;
         virtual DeviceMemoryCapacity inspect_compute_backend_capacity(const DeviceMemoryRequest& request,
                                                                       const std::vector<ggml_tensor*>& params,
                                                                       DeviceMemoryCheck check = DeviceMemoryCheck::Inspect,

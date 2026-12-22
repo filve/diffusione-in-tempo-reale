@@ -1,8 +1,9 @@
 // Test of the memory guard inside weight residency (src/weights/residency_capacity.cpp and
 // src/weights/residency_memory_guard.cpp): a reservation frees weight blocks until the request both fits and keeps
-// the usage under the guard threshold, and still runs a request that fits when the threshold cannot be reached. The
-// capacity steps of the reservation are scripted, and so is the guard except in the last checks, which run the real
-// one on the CPU: no model or GPU is needed.
+// the usage under the guard threshold, and still runs a request that fits when the threshold cannot be reached. On a
+// device that reports frees late (Vulkan), the guard counts the release the device does not show yet, the same way
+// the reservation's estimate does. The capacity steps of the reservation are scripted, and so is the guard except in
+// the last checks, which run the real one on the CPU: no model or GPU is needed.
 // Build (from the repository root, after building the static library into build/):
 //   c++ -std=c++17 -DGGML_MAX_NAME=160 -Isrc -Isrc/core -Iinclude -Ithirdparty -Iggml/include \
 //       test/memory_guard_engine_test.cpp build/libstable-diffusion.a build/ggml/src/libggml.a \
@@ -89,6 +90,73 @@ private:
     }
 };
 
+// A device that reports frees late, as Vulkan's heap usage does: of each block of 60 bytes that goes, its free memory
+// shows only shown_per_block bytes, so the request never fits by the device's figures, while the residency's own
+// accounting sees each block go. The guard is satisfied once it counts guard_after blocks as freed but not yet
+// reported, and never when guard_after is negative.
+class LateFrees : public sd::weights::Residency {
+public:
+    int blocks                          = 4;
+    int evicted                         = 0;
+    int guard_after                     = 0;
+    int unreachable_calls               = 0;
+    size_t shown_per_block              = 0;
+    mutable size_t guard_counted        = 0;
+    size_t unreachable_counted          = 0;
+    static constexpr size_t BLOCK_BYTES = 60;
+
+    LateFrees()
+        : Residency(no_lora_merge) {}
+
+private:
+    DeviceMemoryCapacity inspect_compute_backend_capacity(const DeviceMemoryRequest&,
+                                                          const std::vector<ggml_tensor*>&,
+                                                          DeviceMemoryCheck,
+                                                          bool) const override {
+        const size_t shown = size_t(evicted) * shown_per_block;
+        DeviceMemoryCapacity capacity;
+        capacity.required_device_bytes  = 100;
+        capacity.available_device_bytes = 50 + shown;
+        BufferPoolState pool;
+        pool.device      = reinterpret_cast<ggml_backend_dev_t>(const_cast<LateFrees*>(this));
+        pool.accounted   = true;
+        pool.total_bytes = 1000;
+        pool.free_bytes  = 50 + shown;
+        pool.resident    = 400 - size_t(evicted) * BLOCK_BYTES;
+        capacity.pools.push_back(pool);
+        return capacity;
+    }
+    bool device_reports_frees_late(const DeviceMemoryRequest&, const DeviceMemoryCapacity&) const override {
+        return true;
+    }
+    std::vector<WeightResidencyBlock> plan_reclaim(const DeviceMemoryRequest& request,
+                                                   const std::vector<ggml_tensor*>&,
+                                                   const std::vector<std::vector<ggml_tensor*>>&,
+                                                   const std::vector<ggml_tensor*>&) const override {
+        std::vector<WeightResidencyBlock> result;
+        for (int i = evicted; i < blocks; ++i) {
+            WeightResidencyBlock block;
+            block.backend = request.compute_backend;
+            block.bytes   = BLOCK_BYTES;
+            result.push_back(block);
+        }
+        return result;
+    }
+    bool evict_compute_backend_block(const WeightResidencyBlock&, PrefetchBuffer*, const std::vector<ggml_tensor*>*) override {
+        ++evicted;
+        return true;
+    }
+    bool memory_guard_ok(const DeviceMemoryRequest& request, const std::vector<ggml_tensor*>&) const override {
+        guard_counted = request.unreported_free_bytes;
+        return guard_after >= 0 && request.unreported_free_bytes >= size_t(guard_after) * BLOCK_BYTES;
+    }
+    void memory_guard_observe(const DeviceMemoryRequest&, const std::vector<ggml_tensor*>&) override {}
+    void memory_guard_unreachable(const DeviceMemoryRequest& request, const std::vector<ggml_tensor*>&) override {
+        ++unreachable_calls;
+        unreachable_counted = request.unreported_free_bytes;
+    }
+};
+
 static DeviceMemoryRequest request_on(ggml_backend_t backend, size_t pending_bytes = 0) {
     DeviceMemoryRequest request;
     request.compute_backend          = backend;
@@ -165,6 +233,46 @@ int main() {
         check(!ok && residency.evicted == residency.blocks && residency.unreachable_calls == 0,
               "a recoverable request short of the device estimate fails before the allocation, after freeing what it "
               "can, so its caller retries lighter instead of spilling into shared memory");
+    }
+    {
+        LateFrees residency;
+        const bool ok = run(residency, backend);
+        check(ok && residency.evicted == 1 && residency.unreachable_calls == 0,
+              "on a device that reports frees late, the request runs once the freed blocks cover what it lacks");
+    }
+    {
+        LateFrees residency;
+        residency.guard_after = 3;
+        const bool ok         = run(residency, backend);
+        check(ok && residency.evicted == 3 && residency.unreachable_calls == 0 &&
+                  residency.guard_counted == 3 * LateFrees::BLOCK_BYTES,
+              "there the guard counts the release the device does not report yet, and freeing goes on until it is "
+              "satisfied");
+    }
+    {
+        LateFrees residency;
+        residency.guard_after = -1;
+        const bool ok         = run(residency, backend);
+        check(ok && residency.evicted == residency.blocks && residency.unreachable_calls == 1 &&
+                  residency.unreachable_counted == size_t(residency.blocks) * LateFrees::BLOCK_BYTES,
+              "and when its target is out of reach, the request still runs once every block is freed, and the guard "
+              "is told once, with the whole release");
+    }
+    {
+        LateFrees residency;
+        residency.guard_after     = -1;
+        residency.shown_per_block = 10;
+        const bool ok             = run(residency, backend);
+        check(ok && residency.evicted == residency.blocks &&
+                  residency.unreachable_counted == size_t(residency.blocks) * (LateFrees::BLOCK_BYTES - 10),
+              "what the device already reports of the release is not counted twice");
+    }
+    {
+        LateFrees residency;
+        residency.guard_after = -1;
+        const bool ok         = run_recoverable(residency, backend);
+        check(ok && residency.evicted == residency.blocks,
+              "a recoverable request that fits by the estimate still runs, instead of failing for a lighter attempt");
     }
     // The real guard on the CPU, where system RAM stands in for device memory. A pending allocation as large as the
     // address space keeps the usage over any threshold.

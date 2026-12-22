@@ -17,6 +17,11 @@
 // the same reclaimable bytes reclaim executes.
 
 namespace sd::weights {
+    bool Residency::device_reports_frees_late(const DeviceMemoryRequest& request, const DeviceMemoryCapacity& capacity) const {
+        return capacity.pools.size() == 1 && capacity.pools.front().accounted && sd_backend_is(request.compute_backend, "Vulkan") &&
+               ggml_backend_dev_type(capacity.pools.front().device) == GGML_BACKEND_DEVICE_TYPE_GPU;
+    }
+
     AllocStatus Residency::reserve_device_capacity(const DeviceMemoryRequest& request,
                                                           const std::vector<ggml_tensor*>& required_params,
                                                           const std::vector<std::vector<ggml_tensor*>>& preferred_eviction_order,
@@ -49,9 +54,10 @@ namespace sd::weights {
         const auto candidates = plan_reclaim(request, required_params, preferred_eviction_order, protected_params);
         auto protected_weights = protected_params;
         protected_weights.insert(protected_weights.end(), required_params.begin(), required_params.end());
-        const bool track_release = initial.pools.size() == 1 && initial.pools.front().accounted &&
-                                   sd_backend_is(request.compute_backend, "Vulkan") &&
-                                   ggml_backend_dev_type(initial.pools.front().device) == GGML_BACKEND_DEVICE_TYPE_GPU;
+        const bool track_release = device_reports_frees_late(request, initial);
+        // The last release estimate that covered the request, which the memory guard still has to accept.
+        DeviceMemoryRequest estimated = request;
+        bool fits_by_estimate         = false;
         for (const auto& block : candidates) {
             if (!evict_compute_backend_block(block, prefetch_buffer, &protected_weights))
                 continue;
@@ -61,6 +67,7 @@ namespace sd::weights {
             if (current.fits(true)) {
                 if (guard_ok())
                     return AllocStatus::Success;
+                fits_by_estimate = false;
                 continue;
             }
             // Vulkan heap usage can lag frees by several submissions. Estimate from
@@ -75,8 +82,19 @@ namespace sd::weights {
             const size_t released = before.resident - after.resident;
             const size_t cached   = after.cached_bytes - std::min(before.cached_bytes, after.cached_bytes);
             const size_t deficit  = current.required_device_bytes - std::min(current.required_device_bytes, initial.available_device_bytes);
-            if (cached < released && deficit <= released - cached)
-                return AllocStatus::Success;
+            if (cached < released && deficit <= released - cached) {
+                // The guard reads the same lagging device figures, so it counts the release they do not show yet.
+                const size_t shown              = after.free_bytes > before.free_bytes ? after.free_bytes - before.free_bytes : 0;
+                estimated.unreported_free_bytes = released - cached - std::min(released - cached, shown);
+                if (memory_guard_ok(estimated, required_params))
+                    return AllocStatus::Success;
+                fits_by_estimate = true;
+            }
+        }
+        if (fits_by_estimate) {
+            // The guard threshold is a target, not a limit: a request that fits still runs.
+            memory_guard_unreachable(estimated, required_params);
+            return AllocStatus::Success;
         }
         if (auto runtime = runtime_memory_.lock();
             runtime && runtime->release_idle_workspaces(request.owner_id, [&] { return capacity().fits(true) && guard_ok(); })) {

@@ -403,7 +403,10 @@ more pressed:
 
 The guard covers memory managed by the runners (weights, compute workspaces,
 caches). Driver contexts and allocations made outside the managed runners stay
-invisible to it, so it is not a hard physical cap. On backends that do not
+invisible to it, so it is not a hard physical cap. On Vulkan the reported heap
+usage can lag the frees of the last submissions; meanwhile the guard counts the
+weights just freed as free, the same way the capacity check does, so it neither
+stops early nor evicts more than the threshold needs. On backends that do not
 report device memory the guard only tracks the managed `--max-vram` budget.
 `0` (the default) disables the guard.
 

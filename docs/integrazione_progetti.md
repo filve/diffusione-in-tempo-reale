@@ -2685,6 +2685,27 @@ sincronizzazioni future.
     correzione fallisce come la CI, e con un nome vecchio falliscono i
     controlli del driver finto. La CI del fork lo fa girare con gli header
     della wheel `nvidia-cuda-runtime-cu12` di NVIDIA.
+
+    La revisione di Copilot sulla PR ha trovato altri tre punti, tutti
+    veri. `sd_ctx_preload_models()`, nuova di upstream, non registrava il
+    codice d'errore del fork (`sd_get_last_error_code()` restava al
+    fallimento di prima) e costruiva il programma di preload prima di
+    attivare la regola di accesso ai file, mentre con più GPU il piano
+    dell'auto-fit del fork legge lì le intestazioni dei modelli: ora fa
+    come `sd_ctx_create()` e come le generazioni, e `test/api_robustness.cpp`
+    prova i suoi codici d'errore. Il terzo era la stima di Vulkan nella
+    residenza: quando bastava a far entrare la richiesta, si partiva senza
+    sentire la memory guard. Aggiungere il controllo della guardia, come
+    proponeva la revisione, non bastava: la guardia legge gli stessi numeri
+    del driver in ritardo, e avrebbe tolto dalla VRAM tutti i pesi che
+    poteva. Ora la guardia conta i byte liberati che il driver non mostra
+    ancora (`DeviceMemoryRequest::unreported_free_bytes`), senza contare
+    due volte quelli che mostra già; la liberazione continua finché resta
+    sopra la soglia, e se i blocchi finiscono la richiesta parte con
+    l'avviso, come sul percorso normale. `device_reports_frees_late()` è
+    virtuale perché `test/memory_guard_engine_test.cpp` possa simulare un
+    device così: tre dei controlli nuovi falliscono con il codice di prima,
+    e quello sul doppio conteggio senza la sua correzione.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

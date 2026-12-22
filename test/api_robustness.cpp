@@ -131,6 +131,12 @@ int main() {
           "generating with a missing model fails and clears the result");
     CHECK(sd_get_last_error_code(message, sizeof(message)) == SD_ERROR_MODEL_FILE && strstr(message, "nonexistent") != nullptr,
           "a missing model is a model file error that names the file");
+    CHECK(sd_ctx_preload_models(nullptr) == SD_STATUS_INVALID_ARGUMENT &&
+              sd_get_last_error_code(message, sizeof(message)) == SD_ERROR_INVALID_ARGUMENT,
+          "preloading without a context is an invalid argument, not the failure before it");
+    CHECK(sd_ctx_preload_models(ctx) == SD_STATUS_LOAD_FAILED &&
+              sd_get_last_error_code(message, sizeof(message)) == SD_ERROR_MODEL_FILE && strstr(message, "nonexistent") != nullptr,
+          "preloading a missing model is a model file error that names the file");
 
     // With a log callback on the library's output thread, here a slow one like a busy console, the lines
     // reach it later; the reason belongs to the thread that logged it all the same.
