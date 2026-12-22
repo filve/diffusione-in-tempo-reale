@@ -2706,6 +2706,50 @@ sincronizzazioni future.
     virtuale perché `test/memory_guard_engine_test.cpp` possa simulare un
     device così: tre dei controlli nuovi falliscono con il codice di prima,
     e quello sul doppio conteggio senza la sua correzione.
+
+    La sincronizzazione 18, fino a `96eeca1`, porta 4 commit di upstream
+    del 21 e 22 dicembre 2026: MiniMax H3 più veloce, con kernel CUDA fusi
+    (#2676); Kandinsky ImageSR 2.0 Flash e i preset di creatività (#2678);
+    gli assi dei fotogrammi e dei canali di TAEHV per LingBot (#2675); e i
+    tentativi recuperabili quando il controllo preventivo della memoria del
+    device fallisce (#2679). L'ultimo tocca la parte del fork della voce
+    30: upstream separa `recoverable`, che ora vuol dire solo «non
+    avvisare», da `can_retry_with_less_work`, un tentativo più leggero
+    pronto prima che l'esecuzione scriva qualcosa. Il motore li accende
+    insieme per un runner segnato recuperabile, quindi per la VAE della
+    voce 30, e le unioni delle LoRA anche quando possono tenere meno pesi
+    sul device (`can_reduce_residency`). Tre conflitti:
+    - `residency_capacity.cpp`: il fallimento prima dell'allocazione del
+      fork guarda ora `can_retry_with_less_work`. Per la VAE e per le unioni
+      delle LoRA a più tensori non cambia niente; un caricamento normale dei
+      pesi (`ensure_copies()`), che chiede solo di non avvisare, torna a
+      provare l'allocazione dentro il limite della VRAM, come prima della
+      voce 30, che lo aveva fermato senza volerlo: il suo commit parla solo
+      della VAE e delle LoRA;
+    - `lora_merge.cpp`: prende la regola di upstream, `batch.size() > 1 ||
+      context.can_reduce_residency`;
+    - `execution_engine.cpp`: i segmenti sulla CPU quando i pesi vengono
+      dal disco restano, e prendono il suggerimento di upstream, che salta
+      la misura del grafo intero quando la stessa disposizione non ci stava.
+    `memory_guard_engine_test` segna le richieste con un tentativo più
+    leggero come fa il motore, e prova che una che chiede solo di non
+    avvisare va all'allocazione. Negli 8 file cambiati da entrambi non si
+    perde nessuna delle 344 righe del fork, tranne le tre adattate qui
+    sopra, e nessuna di upstream, tranne il commento unito a quello del
+    fork.
+
+    Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
+    compilano senza errori e senza avvisi fuori da `ggml/`; passano i
+    sedici programmi di `test/` (`memory_guard_engine_test` 16 controlli),
+    `cuda_driver_test.sh`, i test e2e con il modello sintetico
+    (annullamento, 46 controlli; guardiano, 70; agenti, 91; calibrazione,
+    18; guardiano dei passi, 17), `download_e2e.py` (16), `termico_test.py`
+    (161), `security_smoke.sh` (19) e il test del pacchetto Windows; il
+    catalogo dei built-in DGL è aggiornato. **Non provato**: una GPU vera
+    (i kernel CUDA nuovi di MiniMax H3, e i caricamenti dei pesi che
+    tornano a provare l'allocazione: se su Windows finissero nella memoria
+    condivisa, la regola si rimette con una riga) e le build CUDA, ROCm,
+    Windows e macOS, che fa la CI della PR verso master.
 26. **Salute dei device, watchdog e watchGuardian** — il motore tiene un
     registro della salute di ogni componente e sposta il lavoro prima che un
     componente ceda; il server si ferma del tutto solo quando la macchina non

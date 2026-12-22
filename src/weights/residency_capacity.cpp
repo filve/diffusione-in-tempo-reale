@@ -146,9 +146,10 @@ namespace sd::weights {
                                              ggml_backend_name(request.compute_backend),
                                              available.required_device_bytes / (1024.0 * 1024.0),
                                              available.required_budget_bytes / (1024.0 * 1024.0), device_bytes.c_str(), budget_bytes.c_str());
-        // A caller with a lighter attempt ready gets the failure now: on Windows the driver would put the
-        // allocation in shared system memory, slow, and a later allocation there can abort the process.
-        if (budget_allows && !request.recoverable) {
+        // A caller with a lighter attempt ready, such as smaller VAE tiles or a LoRA merge that has not written its
+        // weights yet, gets the failure now: on Windows the driver would put the allocation in shared system memory,
+        // slow, and a later allocation there can abort the process.
+        if (budget_allows && !request.can_retry_with_less_work) {
             LOG_WARN("%s. Continuing with the backend allocation", message.c_str());
             return AllocStatus::Success;
         }
@@ -679,8 +680,9 @@ namespace sd::weights {
                 DeviceMemoryRequest peer{backend, request.owner_id,
                                          pending > SIZE_MAX - missing ? SIZE_MAX : pending + missing,
                                          request.runtime_resident_bytes, limit};
-                peer.quiet       = request.quiet;
-                peer.recoverable = request.recoverable;
+                peer.quiet                    = request.quiet;
+                peer.recoverable              = request.recoverable;
+                peer.can_retry_with_less_work = request.can_retry_with_less_work;
                 const auto status = reserve_device_capacity(peer, {}, preferred_eviction_order, protected_weights, device_memory_error);
                 if (status != AllocStatus::Success) {
                     return status;
