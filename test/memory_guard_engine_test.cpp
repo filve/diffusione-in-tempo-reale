@@ -170,8 +170,17 @@ static bool run(sd::weights::Residency& residency, ggml_backend_t backend, size_
            sd::AllocStatus::Success;
 }
 
-// A request whose caller has a lighter attempt ready, such as smaller VAE tiles.
+// A request whose caller has a lighter attempt ready, such as smaller VAE tiles: the engine marks it both
+// recoverable and able to retry with less work.
 static bool run_recoverable(sd::weights::Residency& residency, ggml_backend_t backend) {
+    auto request                     = request_on(backend);
+    request.recoverable              = true;
+    request.can_retry_with_less_work = true;
+    return residency.reserve_compute_backend_capacity(request, {}, {}, {}, nullptr) == sd::AllocStatus::Success;
+}
+
+// A request that only reports a failure quietly, as an ordinary weight load does: it has no lighter attempt.
+static bool run_quietly(sd::weights::Residency& residency, ggml_backend_t backend) {
     auto request        = request_on(backend);
     request.recoverable = true;
     return residency.reserve_compute_backend_capacity(request, {}, {}, {}, nullptr) == sd::AllocStatus::Success;
@@ -233,6 +242,13 @@ int main() {
         check(!ok && residency.evicted == residency.blocks && residency.unreachable_calls == 0,
               "a recoverable request short of the device estimate fails before the allocation, after freeing what it "
               "can, so its caller retries lighter instead of spilling into shared memory");
+    }
+    {
+        ScriptedGuard residency;
+        residency.fits_after = 99;
+        const bool ok        = run_quietly(residency, backend);
+        check(ok && residency.evicted == residency.blocks && residency.unreachable_calls == 0,
+              "a request with no lighter attempt, such as an ordinary weight load, still goes on to the allocation");
     }
     {
         LateFrees residency;

@@ -80,7 +80,6 @@ namespace sd::lora {
                 continue;
             }
             lora->multiplier = spec.multiplier;
-            // A failed batch is split below, so its capacity failure is not an error yet.
             struct Recoverable {
                 LoraModel& lora;
                 ~Recoverable() { lora.set_capacity_failure_recoverable(false); }
@@ -108,7 +107,7 @@ namespace sd::lora {
                 }
                 if (batch.empty())
                     break;
-                lora->set_capacity_failure_recoverable(batch.size() > 1);
+                lora->set_capacity_failure_recoverable(batch.size() > 1 || context.can_reduce_residency);
                 if (lora->apply_batch(batch, *context.model_tensor_names, context.n_threads, int8_weights,
                                       uint32_t(progress.completed))) {
                     for (const auto& entry : batch)
