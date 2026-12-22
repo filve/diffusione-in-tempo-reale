@@ -21,6 +21,12 @@ struct PrefetchBuffer {
     ggml_backend_buffer_type_t type = nullptr;
     size_t bytes                    = 0;
     std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, ggml_backend_buffer_free};
+    std::shared_ptr<ggml_backend_event> last_use;
+
+    ~PrefetchBuffer() {
+        if (buffer && last_use)
+            ggml_backend_event_synchronize(last_use.get());
+    }
 };
 
 struct DeviceMemoryRequest {
@@ -34,12 +40,17 @@ struct DeviceMemoryRequest {
     PrefetchBuffer* prefetch_buffer = nullptr;
     // The caller has another fallback; a failure is not reported.
     bool quiet = false;
-    // The caller retries a failure with less work: it is still reported, but not logged as a warning.
+    // Report a failure without logging a warning.
     bool recoverable = false;
+    // A smaller retry is available before execution writes any results.
+    bool can_retry_with_less_work = false;
     // Making room for a demotion releases victims instead of copying them further.
     bool release_only = false;
     // Protected weights a reclaim may release because the caller loads them again; not counted as missing.
     const std::vector<ggml_tensor*>* reloadable_params = nullptr;
+    // Bytes freed on the device that its driver does not report yet (Vulkan heap usage lags frees): the
+    // memory guard counts them as free.
+    size_t unreported_free_bytes = 0;
 
     // Runtime buffers only; the manager accounts for weights separately.
     size_t runtime_peak_bytes() const {

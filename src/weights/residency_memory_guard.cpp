@@ -59,7 +59,8 @@ namespace sd::weights {
                 device_sample.used_bytes = free_bytes > total_bytes
                                                ? total_bytes
                                                : add(total_bytes - free_bytes, request.pending_allocation_bytes);
-                sample                   = device_sample;
+                device_sample.used_bytes -= std::min(device_sample.used_bytes, request.unreported_free_bytes);
+                sample = device_sample;
             }
         }
         if (request.max_backend_bytes > 0 && request.max_backend_bytes != SIZE_MAX) {
