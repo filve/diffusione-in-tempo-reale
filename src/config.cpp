@@ -75,6 +75,7 @@ namespace sd {
         layer_split_fill          = nullptr;
         memory_guard              = 0;
         disable_backend_fallback  = false;
+        shared_memory             = nullptr;
         rpc_servers               = nullptr;
         model_args                = nullptr;
     }

@@ -121,6 +121,9 @@ namespace sd {
         int memory_guard{};
         // Fail instead of falling back to the CPU backend when the requested backend cannot start.
         bool disable_backend_fallback{};
+        // Whether a run may go on when the driver would put memory the graphics card has no room for in system RAM:
+        // auto (default), allow or stop.
+        const char* shared_memory{};
         const char* rpc_servers{};
         const char* model_args{};
         bool disable_segmented_compute{};  // Force monolithic graph execution even when automatic graph cutting would fit memory better

@@ -174,6 +174,25 @@ int main() {
               strcmp(sd_error_code_name((sd_error_code_t)9999), "unknown") == 0,
           "error code names");
 
+    for (const char* policy : {"auto", "allow", "stop", "never"}) {
+        sd_ctx_opt_t* options = sd_ctx_opt_create();
+        sd_ctx_t* made        = nullptr;
+        const bool set        = sd_opt_set_string(options, "model_path", "/nonexistent/diffusione/model.safetensors") == SD_STATUS_OK &&
+                         sd_opt_set_string(options, "shared_memory", policy) == SD_STATUS_OK;
+        const bool created = sd_ctx_create(options, &made) == SD_STATUS_OK;
+        if (strcmp(policy, "never") != 0) {
+            CHECK(set && created, "a context accepts shared_memory auto, allow and stop");
+        } else {
+            char text[256] = {};
+            CHECK(set && !created && sd_get_last_error_code(text, sizeof(text)) == SD_ERROR_INVALID_ARGUMENT &&
+                      strstr(text, "shared_memory") != nullptr && strstr(text, "never") != nullptr,
+                  "and refuses anything else, naming the option");
+        }
+        sd_ctx_free(made);
+        sd_opt_free(options);
+    }
+    CHECK(strcmp(sd_error_code_name(SD_ERROR_SHARED_MEMORY), "shared_memory") == 0, "the stop before shared memory has a name");
+
     printf("\n%s (%d failures)\n", failures ? "TEST FAILED" : "ALL TESTS PASSED", failures);
     return failures ? 1 : 0;
 }

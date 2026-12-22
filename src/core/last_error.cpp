@@ -9,7 +9,7 @@ namespace sd::last_error {
 
     namespace {
 
-        constexpr size_t kMaxMessageBytes = 480;
+        constexpr size_t kMaxMessageBytes = 2000;
 
         struct ThreadState {
             sd_error_code_t code = SD_ERROR_NONE;
@@ -161,6 +161,8 @@ const char* sd_error_code_name(enum sd_error_code_t code) {
             return "cancelled";
         case SD_ERROR_STEP_GUARD:
             return "step_guard";
+        case SD_ERROR_SHARED_MEMORY:
+            return "shared_memory";
         case SD_ERROR_UNKNOWN:
         default:
             return "unknown";

@@ -940,6 +940,7 @@ static bool execute_dgl_job(ServerRuntime& runtime,
     auto inputs                 = std::move(job.dgl_inputs);
     sd_dgl_result_t* raw_result = nullptr;
     sd_status_t status          = SD_STATUS_OK;
+    bool stopped                = false;
     std::string error_message;
     if (job.cancel.requested.load()) {
         failure.code    = SD_ERROR_CANCELLED;
@@ -994,15 +995,20 @@ static bool execute_dgl_job(ServerRuntime& runtime,
                     return true;
                 }
                 error_message = sd_dgl_error();
+                // A script does not reset the code of the thread, so the code counts only with the text of this failure.
+                char stop_message[4096];
+                stopped = sd_get_last_error_code(stop_message, sizeof(stop_message)) == SD_ERROR_SHARED_MEMORY &&
+                          error_message == stop_message;
                 return false;
             },
             failure,
             &runtime.models->base_context);
         if (!ran) {
             if (failure.code == SD_ERROR_NONE) {
-                failure.code    = status == SD_STATUS_OUT_OF_MEMORY ? SD_ERROR_OUT_OF_MEMORY
-                                  : status == SD_STATUS_CANCELLED   ? SD_ERROR_CANCELLED
-                                                                    : SD_ERROR_UNKNOWN;
+                failure.code    = stopped                             ? SD_ERROR_SHARED_MEMORY
+                                  : status == SD_STATUS_OUT_OF_MEMORY ? SD_ERROR_OUT_OF_MEMORY
+                                  : status == SD_STATUS_CANCELLED     ? SD_ERROR_CANCELLED
+                                                                      : SD_ERROR_UNKNOWN;
                 failure.message = error_message.empty() ? "the DGL script failed" : error_message;
             }
             return false;

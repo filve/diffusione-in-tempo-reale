@@ -168,6 +168,11 @@ namespace sd::dgl {
                 throw std::runtime_error(models->host_memory_error());
         } else if (key == "memory_guard") {
             models->set_memory_guard_percent(parse_context_int(key, value, 0, 100));
+        } else if (key == "shared_memory") {
+            sd::weights::SharedMemoryPolicy policy;
+            if (!sd::weights::parse_shared_memory_policy(value, policy))
+                throw Error(SD_STATUS_INVALID_ARGUMENT, "shared_memory must be 'auto', 'allow' or 'stop' (got '" + value + "')");
+            models->set_shared_memory_policy(policy);
         } else if (key == "conditioning_cache_size") {
             conditioning_cache_size_ = static_cast<size_t>(parse_context_int(key, value, 0, 4096));
             for (const auto& [_, resource] : resources) {

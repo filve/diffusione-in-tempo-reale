@@ -329,6 +329,7 @@ static void add_context_specs(std::vector<ParamSpec>& specs) {
     ctx.boolean("run_once", &sd::ContextConfig::run_once);
     ctx.boolean("sage_attn", &sd::ContextConfig::sage_attn);
     ctx.choice("sampler_rng_type", &sd::ContextConfig::sampler_rng_type, str_to_rng_type, RNG_TYPE_COUNT, true);
+    ctx.string("shared_memory", &sd::ContextConfig::shared_memory);
     ctx.string("split_mode", &sd::ContextConfig::split_mode);
     ctx.string("t5xxl_path", &sd::ContextConfig::t5xxl_path);
     ctx.boolean("tae_preview_only", &sd::ContextConfig::tae_preview_only);

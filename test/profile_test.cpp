@@ -171,6 +171,23 @@ int main() {
               "the value reaches the library, which knows the setting");
     }
     {
+        Parsed good({"--shared-memory", "Allow"});
+        CHECK(good.ok && good.ctx.validate(IMG_GEN, false), "--shared-memory accepts allow in any case");
+        Parsed bad({"--shared-memory", "never"});
+        CHECK(bad.ok && !bad.ctx.validate(IMG_GEN, false), "--shared-memory refuses anything but auto, allow and stop");
+        // Past the check of the command line it is the library that refuses the value, so the value reaches it.
+        bad.ctx.model_path = "missing.safetensors";
+        SDOptPtr options   = bad.ctx.to_context_opt();
+        SDCtxPtr ctx(options ? create_sd_context(options) : nullptr);
+        CHECK(options != nullptr && ctx == nullptr && last_error_text().find("shared_memory") != std::string::npos,
+              "and the value reaches the library");
+        bad.ctx.shared_memory = "never\nagain";
+        options               = bad.ctx.to_context_opt();
+        ctx.reset(create_sd_context(options));
+        CHECK(ctx == nullptr && last_error_text().find("(got 'never") != std::string::npos && last_error_text().find('\n') == std::string::npos,
+              "the last line of sd-cli has only the first line of an error, because the log has them all");
+    }
+    {
         Parsed p({});
         sd_profile::apply(Level::LITE, p.ctx, p.gen, true);
         CHECK(p.ok && p.ctx.memory_guard == 85 && !p.ctx.batched_cfg.value_or(true) && p.gen.vae_tiling_params.enabled,

@@ -54,11 +54,11 @@ namespace sd_calibration {
         }
 
         bool recoverable(sd_error_code_t code) {
-            return code == SD_ERROR_OUT_OF_MEMORY || code == SD_ERROR_BACKEND;
+            return code == SD_ERROR_OUT_OF_MEMORY || code == SD_ERROR_SHARED_MEMORY || code == SD_ERROR_BACKEND;
         }
 
         sd_error_code_t error_from_name(const std::string& name) {
-            for (int code = SD_ERROR_NONE; code <= SD_ERROR_CANCELLED; ++code) {
+            for (int code = SD_ERROR_NONE; code <= SD_ERROR_SHARED_MEMORY; ++code) {
                 if (name == sd_error_code_name(static_cast<sd_error_code_t>(code))) {
                     return static_cast<sd_error_code_t>(code);
                 }
@@ -695,7 +695,7 @@ namespace sd_calibration {
     }
 
     void last_failure(sd_error_code_t& error, std::string& message) {
-        char text[1024] = {};
+        char text[4096] = {};
         error           = sd_get_last_error_code(text, sizeof(text));
         if (error == SD_ERROR_NONE) {
             error = SD_ERROR_UNKNOWN;

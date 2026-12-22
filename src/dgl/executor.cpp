@@ -4,6 +4,7 @@
 #include <chrono>
 #include <stdexcept>
 
+#include "core/last_error.h"
 #include "core/util.h"
 #include "diagnostic.h"
 #include "graph.h"
@@ -234,6 +235,7 @@ namespace sd::dgl {
                     if (argument.default_value && !args.count(argument.name))
                         set_argument(argument, *argument.default_value);
                 state_.context.models->clear_host_memory_error();
+                state_.context.models->clear_shared_memory_stop();
                 if (operation.resource())
                     failure = SD_STATUS_LOAD_FAILED;
                 state_.events.check_cancelled();
@@ -295,6 +297,19 @@ namespace sd::dgl {
         }
     };
 
+    // A run that failed because of a stop before shared memory fails with its whole explanation, not with the words of
+    // the step that noticed it. The code of an allocation retried before, with smaller tiles for instance, goes too.
+    static void fail_with_shared_memory_stop(RunState& state) {
+        const auto* stop = state.context.models->shared_memory_stop();
+        if (stop == nullptr)
+            return;
+        state.events.check_cancelled();
+        const auto message = sd::weights::describe(*stop);
+        sd::last_error::clear();
+        LOG_ERROR_CODE(SD_ERROR_SHARED_MEMORY, "%s", message.c_str());
+        throw Error(SD_STATUS_OUT_OF_MEMORY, message);
+    }
+
     static Value run_impl(const Graph& graph, RunState& state, Values inputs) {
         state.metadata = state.context.embed_metadata ? graph.source : "";
         state.context.prune_expired_resources();
@@ -308,6 +323,7 @@ namespace sd::dgl {
             return result;
         } catch (...) {
             state.plan = nullptr;
+            fail_with_shared_memory_stop(state);
             throw;
         }
     }
