@@ -451,6 +451,7 @@ namespace sd {
                                 retained, limit});
             requests.back().recoverable              = task_.capacity_failure_recoverable;
             requests.back().can_retry_with_less_work = task_.capacity_failure_recoverable;
+            requests.back().graph                    = task_.description.c_str();
         }
         return requests;
     }

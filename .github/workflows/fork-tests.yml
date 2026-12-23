@@ -103,6 +103,9 @@ jobs:
       - name: Step guard
         run: python3 test/step_guard_e2e.py --cli build/bin/sd-cli --server build/bin/sd-server --model "$RUNNER_TEMP/models/sd15_synth.safetensors"
 
+      - name: Stop before shared memory
+        run: build/unit-tests/shared_memory_e2e "$RUNNER_TEMP/models/sd15_synth.safetensors"
+
       - name: Model downloads of sd-server
         run: python3 test/download_e2e.py --server build/bin/sd-server
 

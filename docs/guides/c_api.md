@@ -550,6 +550,7 @@ For SDXL's bundled VAE (no `vae_path`), generation emits
 | `sample.steps` | `int` | image, video |
 | `sampler_rng_type` | `string` | context |
 | `seed` | `int` | image, video |
+| `shared_memory` | `string` | context. `auto` (default), `allow` or `stop`: whether a run may go on when its driver would put what the graphics card has no room for in system RAM. A stopped run fails with `SD_ERROR_SHARED_MEMORY`: see [shared memory](performance.md#stay-out-of-shared-memory---shared-memory) |
 | `split_mode` | `string` | context |
 | `step_guard` | `string` | image, video. `on` (default), `warn` or `off`. With `on`, an image request far above the model's native size gets a second pass, and a run that can only end badly stops with `SD_ERROR_STEP_GUARD`: see [the step guard](performance.md#stop-runs-that-can-only-end-badly---step-guard) |
 | `strength` | `float` | image, video |

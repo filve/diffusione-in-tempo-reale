@@ -12,6 +12,7 @@ namespace sd::weights {
         const size_t allocation = pending - std::min(pending, demand.reused_allocation);
         // WDDM can report zero free memory even after all buffers for the graph have been allocated.
         result.required_device_bytes = allocation == 0 ? 0 : add(allocation, demand.safety_margin);
+        result.margin_bytes          = allocation == 0 ? 0 : demand.safety_margin;
         result.required_budget_bytes = add(add(demand.resident_runtime, demand.pending_runtime), demand.missing_weights);
         for (const auto& device : devices) {
             auto& headroom   = result.devices.emplace_back();

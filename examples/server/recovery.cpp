@@ -78,7 +78,7 @@ namespace {
 
     GenerationFailure capture_failure() {
         GenerationFailure failure;
-        char message[1024];
+        char message[4096];
         message[0]      = '\0';
         failure.code    = sd_get_last_error_code(message, sizeof(message));
         failure.message = message;
@@ -88,7 +88,7 @@ namespace {
         if (failure.message.empty()) {
             failure.message = "the generation failed without a reported reason";
         }
-        if (failure.code == SD_ERROR_OUT_OF_MEMORY) {
+        if (failure.code == SD_ERROR_OUT_OF_MEMORY || failure.code == SD_ERROR_SHARED_MEMORY) {
             failure.retry_after_seconds = kOutOfMemoryRetryAfterSeconds;
         }
         return failure;
@@ -119,6 +119,7 @@ int failure_http_status(const GenerationFailure& failure) {
     }
     switch (failure.code) {
         case SD_ERROR_OUT_OF_MEMORY:
+        case SD_ERROR_SHARED_MEMORY:
         case SD_ERROR_BUSY:
             return 503;
         case SD_ERROR_INVALID_ARGUMENT:

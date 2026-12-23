@@ -32,6 +32,7 @@ user-facing behavior, see
 | Free RAM, and the weight and compute budget of each physical GPU | `weights/memory_budget` |
 | Prefetch: segment jobs, their planning and publication, in-flight reservations | `weights/prefetcher`, `weights/prefetch_job`, `weights/prefetch_reservations`, `residency_prefetch_policy.cpp` |
 | Device memory arbitration: capacity, reclaim order, buffer pool trimming | `weights/residency` (`residency_capacity.cpp`) |
+| Stop before shared memory: policy, missing bytes and message | `weights/shared_memory` (pure), `residency_shared_memory.cpp` |
 | Workspaces of idle sessions, counted and released on request | `core/execution_engine` (`weights::RuntimeMemory`) |
 
 `weights::Residency` knows where every weight copy is and changes copies
@@ -120,6 +121,17 @@ order: trim idle buffer pools, revoke device read-ahead, execute the actions of
 release idle workspaces of other sessions through `weights::RuntimeMemory`. Each
 action keeps its kind (`ReclaimAction::Drop`, `Move` or `Release`) through
 execution. A move releases the copy when no lower location has room.
+
+A reservation that fits its budget and not the device goes on to the allocation,
+because the reported free memory is an estimate. Where the driver would then use
+shared system memory it fails instead (`weights/shared_memory`, called through
+`Residency::stop_before_shared_memory()`): the request itself, without the margin
+the check adds, must not fit, also after a short wait for late frees. Quiet
+requests fail before that point as usual, and so do those with a lighter attempt
+(`RecoverableCapacity`): smaller VAE tiles, a smaller LoRA batch, or the guidance
+branches of a UNet one after the other instead of in one batch.
+`Residency::shared_memory_stop()` keeps the figures until the next reservation,
+and the DGL run turns them into its error.
 
 `fits_compute_backend_capacity(..., DeviceMemoryCheck::Reclaimable)` counts what
 the reservation can free: the weights' reclaimable bytes, the device prefetch

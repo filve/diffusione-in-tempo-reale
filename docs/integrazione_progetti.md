@@ -26,6 +26,7 @@ controllato:
 | Fallback CPU | se il backend richiesto non esiste o non si inizializza, il contesto passa alla CPU con un avviso invece di fallire | **attivo** |
 | Memory guard | sopra una soglia di memoria libera pressione (evict dei pesi, prefetch sospeso) prima che l'allocazione fallisca | **disattivo** |
 | Tasselli automatici | decodifica e codifica VAE passano a tasselli più piccoli prima di un'allocazione che la stima dice non starci nella memoria del device, invece di tentarla (su Windows finiva nella memoria condivisa e poteva chiudere il processo); `--vae-tiling` li chiede da subito | **attivo** |
+| Stop prima della memoria condivisa | su Windows, con CUDA e Vulkan, quando quello che serve a un passo non sta nella memoria della scheda nemmeno dopo aver tolto tutti i pesi che quel passo non usa, e nemmeno per le vie più leggere (un ramo della guida alla volta, tasselli del VAE più piccoli), il motore si ferma prima di allocare invece di lasciare che il driver metta il resto nella RAM; l'errore `shared_memory` dice quanto manca, chi tiene la memoria e quale misura dovrebbe starci (voce 34). `--shared-memory auto\|stop\|allow` | **attivo** (`auto`: solo dove i driver lo fanno) |
 | Guardiano dei passi | prima di partire, una txt2img molto sopra la misura su cui è addestrato il modello (per SDXL oltre 1,5 volte i pixel di 1024x1024) viene composta alla misura nativa, con le stesse proporzioni, e portata a quella chiesta con un secondo passaggio (voci 32 e 33). Durante il campionamento ferma con il codice d'errore `step_guard` una generazione che può finire solo male: una previsione non valida (NaN o infinito), oppure, nelle txt2img, un'immagine che resta senza contrasto per 3 passi di fila dopo il 40% dei passi; avvisa quando un passo è molto più lento degli altri, con il tempo che resta (voce 31). `--step-guard warn` avvisa soltanto, `off` lo spegne; sul server `"step_guard"` nella richiesta, e un job fermato non fa ricaricare il modello né scendere di profilo | **attivo** |
 | Profili di risorse | `--profile lite\|balanced\|max\|auto\|calibrate` imposta in un colpo guardiano di memoria, VAE a tasselli, CFG non raggruppato e `--multi-gpu on`; il calcolo resta sulle GPU (l'encoder di testo sulla CPU non fa più parte di `lite`); `auto` sceglie dalla dimensione del modello e dalla memoria libera; `calibrate` prova sulla richiesta i profili adatti alla macchina, tiene il più veloce che resta sotto il limite di memoria e salva le misure per le volte dopo (voce 29) | **disattivo** (come `max`) |
 | Più GPU | con più GPU discrete dello stesso backend l'auto-fit sposta l'encoder di testo o il VAE su un'altra GPU, o divide per blocchi un modello che non sta in una sola; `--profile auto` ne somma la memoria. `--multi-gpu auto\|on\|off`. Non rende più veloce una singola immagine (per la produttività: un `sd-server` per GPU, sezione 3.6) | **attivo** (`auto`: la seconda GPU entra solo se serve) |
@@ -39,7 +40,7 @@ controllato:
 | Convivenza con altre applicazioni | guida [convivenza_applicazioni.md](./convivenza_applicazioni.md): risorse condivise con una chat locale o un altro programma, ricette (dispositivi separati, a turni, insieme con un budget), contratto per chi avvia il motore da un altro programma, prova da fare sul proprio PC | documentazione |
 | Suite di test | `test/`: smoke di sicurezza, robustezza API, fuzzer del caricamento modelli, pianificatore multi-GPU con GPU simulate | manuale |
 
-Rispetto a upstream cambiano due comportamenti predefiniti. Il primo è il
+Rispetto a upstream cambiano tre comportamenti predefiniti. Il primo è il
 fallback CPU (prima un backend non disponibile causava un errore): si
 disattiva con `disable_backend_fallback = true` (API) o
 `--disable-backend-fallback` (CLI). Il secondo è il guardiano dei passi: una
@@ -48,8 +49,12 @@ passaggio, e una generazione che può finire solo male si ferma con un errore
 invece di consegnare un'immagine rovinata. Si disattiva con l'opzione `step_guard` a
 `off` (API, `sd_opt_set_string`), `--step-guard off` (CLI) o
 `"step_guard": "off"` nella richiesta al server; con `warn` la generazione
-finisce e il guardiano si limita ad avvisare. I tasselli automatici
-intervengono solo dove upstream esaurirebbe la memoria.
+finisce e il guardiano si limita ad avvisare. Il terzo vale solo su Windows, con
+CUDA e Vulkan: un passo che non sta nella memoria della scheda ferma la
+generazione con un errore, invece di continuare nella RAM. Si disattiva con
+l'opzione `shared_memory` ad `allow` (API) o `--shared-memory allow` (CLI e
+server). I tasselli automatici intervengono solo dove upstream esaurirebbe la
+memoria.
 
 ## 2. Installazione
 
@@ -2758,7 +2763,7 @@ sincronizzazioni future.
     `src/model/audio/wav2vec2.hpp`: nessun conflitto. Per i caricamenti
     normali dei pesi la regola che la sincronizzazione 18 ha tolto non
     torna: tenere fuori dalla memoria condivisa i pesi, e gli altri buffer
-    che non ci stanno, diventa un lavoro a parte.
+    che non ci stanno, diventa un lavoro a parte (voce 34).
 
     Test, su una build per CPU: libreria, `sd-cli` e `sd-server` si
     compilano senza errori e senza avvisi; passano i sedici programmi di
@@ -3220,14 +3225,98 @@ sincronizzazioni future.
     3840x2160 da 1344x768 (2,83 volte) è 0,32, fra le due forze provate. Una
     forza data con `--hires-denoising-strength` resta quella. Il tempo non
     dipende dalla forza: 39 s per il primo passaggio da solo, 379-387 s con il
-    secondo, di cui circa 290 s per i 15 passi a 3840x2176 (circa 19 s l'uno:
-    la UNet chiedeva 3,8 GB con 3,2 liberi e la release è andata avanti nella
-    memoria condivisa).
+    secondo, di cui circa 290 s per i 15 passi a 3840x2176 (circa 19 s l'uno).
+    Il log diceva che la UNet voleva 3,8 GB con 3,2 liberi, ma in quei 3,8 c'era
+    il margine di 1 GB: ne servivano 2,8, e `nvidia-smi` non ha mai superato 5,3
+    GB su 6. Il passaggio è rimasto nella memoria della scheda, e i 19 s sono il
+    calcolo a quella misura (qui c'era scritto che era andato avanti nella
+    memoria condivisa: la voce 34 ha rifatto i conti).
 
     Provato qui: `test/resolution_plan_test.cpp` (29 controlli). I tre nuovi
     (0,45 fino a due volte, 0,32 per 3840x2160, mai sotto 0,25) falliscono con
     il codice di prima, e quattro errori messi apposta nella regola vengono
     presi tutti.
+34. **Lo stop prima della memoria condivisa (`--shared-memory`)** — su
+    Windows il driver di una scheda video non rifiuta un'allocazione che
+    non ci sta: mette il resto nella RAM, che la scheda raggiunge dal bus
+    PCIe. La generazione va avanti, molto più lenta, e un'allocazione
+    successiva può chiudere il processo. Il motore lo evitava già dove
+    aveva un tentativo più leggero (i tasselli della voce 30, l'unione
+    delle LoRA a gruppi); negli altri casi, pesi compresi, avvisava e
+    tentava lo stesso, come upstream. Francesco ha chiesto che non succeda
+    più, senza tornare indietro sul codice di leejet. Ora il motore prova
+    un tentativo più leggero che prima mancava, e se non basta si ferma
+    prima di allocare e spiega il perché.
+
+    Il tentativo nuovo è nella guida (`src/dgl/ops/predictor.cpp`). SD 1.x,
+    SD 2.x e SDXL calcolano i due rami della guida, prompt e prompt
+    negativo, insieme in un solo passaggio della UNet, che chiede il doppio
+    dello spazio di calcolo (con il modello sintetico a 256x256: 61,9 MB
+    insieme, 30,9 uno alla volta). Quando insieme non ci stanno, girano uno
+    dopo l'altro fino alla fine del passaggio, con la stessa immagine di
+    `--batched-cfg off`. Vale su ogni sistema e GPU: dove il driver
+    rifiutava l'allocazione, prima la generazione falliva. Qui, come per i
+    tasselli, conta anche il margine che la verifica tiene libero: il
+    secondo passaggio a 3840x2176 della voce 33 sul PC di Francesco andrà
+    un ramo alla volta, più lontano dal limite della scheda; quanto cambia
+    il tempo si misura lì.
+
+    La verifica della capacità resta quella di upstream, con la sua scala:
+    svuota le cache, revoca il prefetch, toglie dalla scheda i pesi che il
+    passo non usa, lascia lo spazio di lavoro delle altre sessioni. Solo
+    dove, finita la scala, passava all'allocazione, `Residency` chiede a
+    `stop_before_shared_memory()` (`src/weights/residency_shared_memory.cpp`).
+    Le regole, senza GPU né driver, sono in `src/weights/shared_memory.*`:
+
+    - **Dove.** `auto`, il predefinito, ferma solo dove i driver lo fanno:
+      Windows, con CUDA e Vulkan. `stop` ferma su ogni scheda video e
+      sistema, `allow` lascia fare al driver. Mai sulla CPU né su una GPU
+      integrata, che nella RAM ci lavora comunque.
+    - **Quando.** Solo se la richiesta, da sola, è più grande della memoria
+      libera. Il margine che la verifica vorrebbe tenere (512 MB, 1 GB con
+      CUDA su Windows) non conta: chi ci sta senza margine resta nella
+      memoria della scheda. Il secondo passaggio a 3840x2176 della voce 33
+      è il caso che ha deciso la regola: 3814 MB richiesti, di cui 1024 di
+      margine, con 3232 liberi. Contando il margine, una generazione che
+      sul PC di Francesco riesce sarebbe stata rifiutata.
+    - **Prima di fermarsi** aspetta le operazioni in corso, svuota la cache
+      dei buffer e rilegge la memoria per un secondo al massimo, perché un
+      driver può mostrare tardi quella appena liberata, anche da un altro
+      programma.
+
+    Un modello più grande della scheda continua a funzionare: i pesi
+    arrivano a pezzi, e lo stop scatta solo quando un pezzo e i suoi
+    buffer insieme non ci stanno.
+
+    L'errore è nuovo, `SD_ERROR_SHARED_MEMORY` (`shared_memory`, con lo
+    stato `SD_STATUS_OUT_OF_MEMORY` che le applicazioni già gestiscono), e
+    il messaggio dice chi ha chiesto la memoria e quanta, quanta è libera e
+    chi tiene il resto (questo motore, gli altri programmi), quanto manca,
+    cosa è già stato provato e cosa cambiare: la misura dell'immagine che
+    dovrebbe starci, la CPU per l'encoder di testo o per il VAE, chiudere
+    gli altri programmi se può bastare. Un esempio è in
+    [performance.md](./guides/performance.md#stay-out-of-shared-memory---shared-memory).
+    `sd-server` risponde subito `503`, con `Retry-After`, e tiene il modello
+    caricato: un profilo più leggero non aggiungerebbe niente a quello che
+    il motore ha già provato, e la CPU ci metterebbe ore. La calibrazione
+    (voce 29) tratta una prova fermata come una prova senza memoria, e
+    passa al profilo dopo.
+
+    Provato qui, senza GPU: `test/fake_gpu.h` è una scheda simulata che
+    calcola con la CPU, conta i byte e, come i driver di Windows, non
+    rifiuta mai un'allocazione; dice però quanti ne sono finiti nella
+    memoria condivisa, cosa che un driver vero non dice.
+    `test/shared_memory_test.cpp` (32 controlli) ci fa girare la residenza
+    dei pesi vera, `test/shared_memory_e2e.cpp` (11 controlli) generazioni
+    intere con il modello sintetico. Con 40 MB liberi su 1 GB il motore di
+    prima andava avanti con 161 MB nella memoria condivisa; ora si ferma con
+    zero, e lo stesso contesto riprende quando il posto torna. Dove un ramo
+    della guida ci sta e due no, la generazione che si fermava ora arriva in
+    fondo. Diciannove errori messi apposta nella libreria, uno alla volta,
+    vengono presi tutti. Un vero `sd-server` con la scheda simulata dentro
+    risponde `503` `shared_memory` in un secondo e mezzo, anche a un job
+    DGL, e resta sul suo profilo con il modello caricato. **Non provato**:
+    una GPU vera, e Windows, dove `auto` si accende.
 
 Passaggi previsti e non ancora svolti: collaudo del workflow di release sui
 runner GitHub, prova di `--multi-gpu` su una macchina con due GPU, generazione
@@ -3246,6 +3335,7 @@ soglie di `--profile auto` e dei preset della sezione 3.6, prova dei tasselli
 automatici (voce 30) su una GPU vera con poca memoria, prova del guardiano dei
 passi e del guardiano di partenza (voci 31 e 32) con un motore nuovo su una GPU
 vera (la soglia è tarata lì, ma le generazioni si sono fermate e ripianificate
-davvero solo sulla CPU), e il livello di
+davvero solo sulla CPU), prova dello stop prima della memoria condivisa e della
+guida un ramo alla volta (voce 34) su una GPU vera con Windows, e il livello di
 astrazione `ImageRuntime` nell'applicazione ospite (fuori da questo
 repository).

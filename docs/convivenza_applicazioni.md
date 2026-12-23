@@ -35,7 +35,7 @@ vedi [performance.md](./performance.md) e [backend.md](./backend.md).
 
 | Risorsa | Come la usa il motore | Se finisce | Come si limita |
 |---|---|---|---|
-| Memoria video (VRAM) | pesi del modello, spazio di calcolo e cache dei grafi | l'allocazione fallisce (`out_of_memory`) e `sd-server` scende di profilo; con alcuni driver NVIDIA su Windows non fallisce ma rallenta (vedi [3.3](#33-insieme-stessa-gpu-nello-stesso-momento)) | `--profile`, `--memory-guard`, `--max-vram`, `--auto-fit` |
+| Memoria video (VRAM) | pesi del modello, spazio di calcolo e cache dei grafi | l'allocazione fallisce (`out_of_memory`) e `sd-server` scende di profilo; su Windows il motore si ferma prima, per non finire nella memoria condivisa (`shared_memory`, vedi [3.3](#33-insieme-stessa-gpu-nello-stesso-momento)) | `--profile`, `--memory-guard`, `--max-vram`, `--auto-fit` |
 | Tempo di calcolo della GPU | una generazione alla volta, con tutta la GPU | due programmi sulla stessa GPU si rallentano a vicenda; il motore non ha un limite di utilizzo | non sovrapporre i lavori, o usare GPU diverse |
 | RAM di sistema | pesi tenuti in RAM (`--offload-to-cpu`, backend CPU) e buffer di lavoro | swap, o terminazione di un processo da parte del sistema | `--params-backend disk`, `--memory-guard`, `--profile lite` |
 | Core della CPU | thread di calcolo: tutti i core fisici se non indichi altro | una chat su CPU e il motore si contendono i core | `--threads N` |
@@ -228,16 +228,21 @@ Cosa aspettarsi:
   oppure risponde `503` con `Retry-After`.
 - `--max-vram` non è un limite fisico: i contesti del driver e le allocazioni
   fuori dai gestori di memoria del motore non ne fanno parte.
-- **Driver NVIDIA su Windows.** Dalla versione 536.40 un programma CUDA che
-  supera la memoria video libera può continuare usando la RAM di sistema invece
-  di fallire, a velocità più bassa; dalla 546.01 si può disattivare per singolo
-  programma (Pannello di controllo NVIDIA, Gestisci impostazioni 3D,
-  Impostazioni programma, "CUDA - Sysmem Fallback Policy", "Prefer No Sysmem
-  Fallback"; il programma va riavviato) ([NVIDIA](#fonti)). Con
-  l'impostazione "Driver Default" un'allocazione troppo grande può diventare un
-  rallentamento invece di un errore: la scala di recupero di `sd-server`, che
-  reagisce all'errore, non scatterebbe. Come il motore si comporti in quel caso
-  non è stato provato.
+- **Memoria condivisa su Windows.** Dalla versione 536.40 del driver NVIDIA un
+  programma CUDA che supera la memoria video libera può continuare usando la
+  RAM di sistema invece di fallire, a velocità più bassa ([NVIDIA](#fonti)). Il
+  motore non ci arriva: quando quello che serve al passo non ci sta, nemmeno
+  dopo aver tolto dalla scheda tutti i pesi che quel passo non usa, si ferma
+  prima di allocare, e l'errore dice quanto manca e chi tiene la memoria
+  (`shared_memory`). `sd-server` risponde subito `503` e tiene il modello
+  caricato. Se l'altra applicazione tiene molta memoria video, è qui che si
+  vede: il messaggio dice se chiuderla può bastare. `--shared-memory allow`
+  toglie lo stop e accetta il rallentamento; `--shared-memory stop` lo mette
+  anche dove il motore da solo non lo farebbe, per esempio su Linux. Dalla
+  versione 546.01 anche il driver NVIDIA può rifiutare la RAM di sistema, per
+  singolo programma (Pannello di controllo NVIDIA, Impostazioni programma,
+  "CUDA - Sysmem Fallback Policy", "Prefer No Sysmem Fallback"): il motore non
+  ne ha bisogno, un'altra applicazione forse sì.
 
 ### 3.4 L'altra applicazione calcola sulla CPU
 
@@ -310,6 +315,7 @@ breve a inizio richiesta, ma toglie core alla chat in quel momento) o a
 | Risposta | Significato | Cosa fare |
 |---|---|---|
 | `503` `out_of_memory` | memoria esaurita anche con la configurazione più leggera | aspetta `Retry-After` secondi, libera memoria nell'altra applicazione o invia una richiesta più piccola |
+| `503` `shared_memory` | la richiesta non sta nella memoria della scheda, e il motore si è fermato prima di usare quella condivisa | leggi il messaggio: dice quanto manca, chi tiene la memoria e quale misura dovrebbe starci. Chiudere l'altra applicazione aiuta solo se lo dice il messaggio |
 | `503` `unavailable` | il server sta ricaricando il modello dopo un errore (`cause` dice quale) | riprova dopo `Retry-After` |
 | `503` `busy` | il modello era in uso | riprova dopo `Retry-After` |
 | `422` `step_guard` | il guardiano dei passi ha fermato la generazione: sarebbe finita nera o piatta | non riprovare uguale: cambia quello che dice il messaggio (misura, `--cfg-scale`, modello o LoRA), oppure manda `"step_guard": "warn"` per farla finire |

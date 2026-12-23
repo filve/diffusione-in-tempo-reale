@@ -16,7 +16,7 @@
 #include "core/util.h"
 #include "model/vae/geometry.hpp"
 
-static thread_local char last_error[512] = {};
+static thread_local char last_error[2048] = {};
 
 // Records the outcome of a context or generation call for sd_get_last_error_code(). A cause recorded deeper
 // down (out of memory, backend, model file) is kept; otherwise the status says what happened.

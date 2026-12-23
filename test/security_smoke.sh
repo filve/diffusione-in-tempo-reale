@@ -73,6 +73,7 @@ check "option: --profile unknown"     "$SD_CLI" -m garbage.safetensors -p t --pr
 check "option: --profile long"        "$SD_CLI" -m garbage.safetensors -p t --profile "$long_arg"
 check "option: --profile no value"    "$SD_CLI" -m garbage.safetensors -p t --profile
 check "option: --profile auto, bad model" "$SD_CLI" -m garbage.safetensors -p t --profile auto
+check "option: --shared-memory unknown" "$SD_CLI" -m garbage.safetensors -p t --shared-memory never
 
 echo
 if [[ $failures -gt 0 ]]; then

@@ -181,6 +181,7 @@ struct SDContextParams {
     std::optional<std::string> split_mode;
     std::string multi_gpu;
     std::string layer_split_fill;
+    std::string shared_memory;
     std::string device_health;
     std::optional<std::string> model_args;
     std::optional<bool> auto_fit;
@@ -357,7 +358,8 @@ struct SDGenerationParams {
 };
 
 std::string version_string();
-// "<code name>: <message>" for the latest failed library call of this thread; empty when it did not fail.
+// "<code name>: <message>" for the latest failed library call of this thread; empty when it did not fail. Of a message
+// several lines long, which the log has whole, only the first line.
 std::string last_error_text();
 
 #endif  // __EXAMPLES_COMMON_COMMON_H__

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/recoverable_capacity.h"
 #include "dgl/models/animatediff.h"
 #include "dgl/models/circular_axes.h"
 #include "dgl/models/control.h"
@@ -174,6 +175,8 @@ namespace sd::dgl::ops {
         PuLIDCache pulid_cache;
         SpectrumCache spectrum;
         std::map<std::pair<const ModelPredictor*, const ModelPredictor*>, SDCondition> batched_conditions;
+        // Cleared when the device has no room for both guidance branches at once.
+        bool batch_fits = true;
 
         Resources(const ModelPredictor& primary, const std::vector<float>& sigmas, const PredictionExecutionOptions& options)
             : primary(primary), parameterization(primary.resolved_parameterization()), sigmas(sigmas), options(options), spectrum(options.cache, sigmas.size() - 1) {}
@@ -204,7 +207,8 @@ namespace sd::dgl::ops {
         }
 
         models::DiffusionPrediction predict_model(const ModelPredictor& leaf, const Tensor<float>& x, float sigma, models::DiffusionPredictionStep step, EvaluationState& state);
-        models::DiffusionPrediction predict_batch(const ModelPredictor& leaf, const SDCondition& condition, const Tensor<float>& x, float sigma, const models::DiffusionPredictionStep& step);
+        // Nothing when the device has no room for the batch: the branches then run one after the other.
+        std::optional<models::DiffusionPrediction> predict_batch(const ModelPredictor& leaf, const SDCondition& condition, const Tensor<float>& x, float sigma, const models::DiffusionPredictionStep& step);
     };
 
     PredictionExecution::PredictionExecution(const Predictor& root, const std::vector<float>& sigmas, const PredictionExecutionOptions& options)
@@ -463,16 +467,24 @@ namespace sd::dgl::ops {
         return prediction;
     }
 
-    models::DiffusionPrediction PredictionExecution::Resources::predict_batch(const ModelPredictor& leaf, const SDCondition& condition, const Tensor<float>& x, float sigma, const models::DiffusionPredictionStep& step) {
+    std::optional<models::DiffusionPrediction> PredictionExecution::Resources::predict_batch(const ModelPredictor& leaf, const SDCondition& condition, const Tensor<float>& x, float sigma, const models::DiffusionPredictionStep& step) {
         auto& model = leaf.dit();
         prepare_predictor(leaf);
         models::CircularAxesScope circular_axes(model, leaf.circular_x, leaf.circular_y);
         sd::ParallelScope tensor_scope(model.tensor_executor.get());
-        auto prediction = model.predict_diffusion(sd::ops::concat(x, x, 3), leaf.resolved_parameterization(), sigma, condition, {},
-                                                  leaf.options, step);
-        if (prediction.output.empty())
-            throw std::runtime_error("batched diffusion prediction failed");
-        return prediction;
+        // Separate branches are a lighter attempt, so a batch the device has no room for fails before its allocation.
+        RecoverableCapacity recoverable(*model.diffusion_model, true);
+        try {
+            auto prediction = model.predict_diffusion(sd::ops::concat(x, x, 3), leaf.resolved_parameterization(), sigma, condition, {},
+                                                      leaf.options, step);
+            if (prediction.output.empty())
+                throw std::runtime_error("batched diffusion prediction failed");
+            return prediction;
+        } catch (const std::exception&) {
+            if (!model.diffusion_model->device_capacity_failure())
+                throw;
+            return std::nullopt;
+        }
     }
 
     class PredictionExecution::Evaluation {
@@ -495,7 +507,7 @@ namespace sd::dgl::ops {
 
         void batch_cfg(const GuidanceBranches& branches) {
             auto& resources = *execution_.resources_;
-            if (!resources.options.batched_cfg || branches.image_only || x_.dim() != 4 || x_.shape().back() != 1)
+            if (!resources.options.batched_cfg || !resources.batch_fits || branches.image_only || x_.dim() != 4 || x_.shape().back() != 1)
                 return;
             const auto& positive = active_branch(*branches.positive);
             const auto& negative = active_branch(*branches.negative);
@@ -546,9 +558,14 @@ namespace sd::dgl::ops {
                 LOG_VERBOSE("batching compatible positive and negative UNet branches");
             }
             auto prediction = resources.predict_batch(*pos, packed->second, x_, sigma_, step_);
-            auto parts      = sd::ops::chunk(prediction.output, 2, 3);
-            results_.emplace(&positive, Result{{std::move(parts[0]), prediction.skip_scale, prediction.output_scale}});
-            results_.emplace(&negative, Result{{std::move(parts[1]), prediction.skip_scale, prediction.output_scale}});
+            if (!prediction) {
+                LOG_INFO("the device has no room for both guidance branches at once: running them one after the other, with about half the compute buffers");
+                resources.batch_fits = false;
+                return;
+            }
+            auto parts = sd::ops::chunk(prediction->output, 2, 3);
+            results_.emplace(&positive, Result{{std::move(parts[0]), prediction->skip_scale, prediction->output_scale}});
+            results_.emplace(&negative, Result{{std::move(parts[1]), prediction->skip_scale, prediction->output_scale}});
         }
 
         Tensor<float> to_denoised(const models::DiffusionPrediction& prediction, const Tensor<float>& raw) const {

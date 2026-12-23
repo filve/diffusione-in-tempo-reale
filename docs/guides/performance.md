@@ -113,9 +113,12 @@ concatenated into a single batch of two and run through one UNet forward per
 step instead of two separate forwards. This is enabled by default whenever the
 run qualifies for it.
 
-Use `--batched-cfg off` to force separate conditional and unconditional
-forwards. SYCL automatically uses separate forwards in builds configured with
-`SD_USE_UPSTREAM_GGML=ON`.
+When the device has no room for the batch and the margin the engine keeps free,
+the two branches run one after the other for the rest of the pass, with the same
+result up to rounding and about half the compute buffers; the log says so. Use
+`--batched-cfg off` to force separate conditional and unconditional forwards
+from the start. SYCL automatically uses separate forwards in builds configured
+with `SD_USE_UPSTREAM_GGML=ON`.
 
 In DGL mode the flag sets `batched_cfg` on the execution context. Compatible
 `cfg(positive, negative, ...)` branches use batching automatically; combinations
@@ -435,6 +438,49 @@ again from the model file otherwise (see
 On Linux, available memory comes from `/proc/meminfo`, which does not reflect the
 limit of a container's memory cgroup; inside a container with such a limit, pass
 `--memory-guard` and `--params-backend disk` explicitly and leave headroom.
+
+## Stay out of shared memory (`--shared-memory`)
+
+Some drivers never refuse an allocation that a graphics card has no room for. On Windows the drivers of CUDA (NVIDIA's,
+from version 536.40) and Vulkan can put the rest in shared system memory, the RAM of the computer, reached across the
+PCIe bus. The run goes on, but every step is much slower, and a later allocation there can end the process.
+
+Before each allocation the engine knows how much the next step needs, its weights included. When the card has no room
+for it even after every weight the step does not need has left, `--shared-memory` (context option `shared_memory`)
+says what to do:
+
+| Value | What happens |
+| --- | --- |
+| `auto` (default) | stop on Windows with CUDA and Vulkan; elsewhere let the driver decide |
+| `stop` | stop on every graphics card, on any system |
+| `allow` | go on, and let the driver use shared memory |
+
+A model larger than the card is no reason to stop: its weights still load in pieces, and the stop comes only when one
+piece and its buffers do not fit together. Neither is the margin the engine likes to keep free: a step that fits
+without it stays in the memory of the card, and runs. The CPU and integrated GPUs, whose memory is the system RAM, are
+never stopped.
+
+Before that point the engine takes the lighter ways by itself, on every system and with every value of the option: the
+two guidance branches of a [batched step](#run-conditional-and-unconditional-cfg-in-one-batched-unet-forward) one after
+the other, a VAE in smaller tiles, a LoRA merged in smaller groups.
+
+A stopped run has allocated nothing in shared memory. It fails with the error code `SD_ERROR_SHARED_MEMORY`
+(`shared_memory`) and a message with all the figures:
+
+```
+stopped before using shared system memory: not enough free memory on CUDA0 (NVIDIA GeForce RTX 3060 Laptop GPU)
+- asked by: unet (diffusion model), 5.00 GiB: 4.50 GiB of compute buffers and 512 MiB of weights
+- free on the card: 3.00 GiB of 6.00 GiB; this engine holds 1.00 GiB, other programs and the driver 2.00 GiB
+- why it stopped: the driver would put the missing 2.00 GiB in shared system memory, the RAM of the computer; every step would be much slower, and a later allocation there can end the process
+- already tried: one guidance branch at a time; every weight this step does not need was moved off the card
+- to go on: a picture (or an enlargement) with up to about 74% of this width and height should fit; closing the other programs that use the GPU may be enough; --shared-memory allow accepts the slowdown
+```
+
+The size is an estimate on the safe side, because the buffers grow at least as fast as the area of the picture. A text
+encoder or a VAE that does not fit is offered `--clip-on-cpu` or `--vae-on-cpu` instead.
+
+`sd-server` answers a stopped request at once, with `503` and the message above, and keeps its model and its profile: a
+lighter profile would not make the step smaller, and the CPU would take hours.
 
 ## Pick a resource profile (`--profile`).
 

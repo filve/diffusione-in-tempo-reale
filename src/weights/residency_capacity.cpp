@@ -27,6 +27,9 @@ namespace sd::weights {
                                                           const std::vector<std::vector<ggml_tensor*>>& preferred_eviction_order,
                                                           const std::vector<ggml_tensor*>& protected_params,
                                                           std::string* device_memory_error) {
+        if (!request.quiet) {
+            clear_shared_memory_stop();
+        }
         auto* prefetch_buffer = request.prefetch_buffer;
         if (prefetch_buffer != nullptr && !prefetch_buffer->buffer) {
             prefetch_buffer->buffer.reset(sd_backend_try_alloc_buffer_from_cache(prefetch_buffer->type, prefetch_buffer->bytes));
@@ -149,7 +152,7 @@ namespace sd::weights {
         // A caller with a lighter attempt ready, such as smaller VAE tiles or a LoRA merge that has not written its
         // weights yet, gets the failure now: on Windows the driver would put the allocation in shared system memory,
         // slow, and a later allocation there can abort the process.
-        if (budget_allows && !request.can_retry_with_less_work) {
+        if (budget_allows && !request.can_retry_with_less_work && !stop_before_shared_memory(request, required_params, available)) {
             LOG_WARN("%s. Continuing with the backend allocation", message.c_str());
             return AllocStatus::Success;
         }
@@ -683,6 +686,7 @@ namespace sd::weights {
                 peer.quiet                    = request.quiet;
                 peer.recoverable              = request.recoverable;
                 peer.can_retry_with_less_work = request.can_retry_with_less_work;
+                peer.graph                    = request.graph;
                 const auto status = reserve_device_capacity(peer, {}, preferred_eviction_order, protected_weights, device_memory_error);
                 if (status != AllocStatus::Success) {
                     return status;

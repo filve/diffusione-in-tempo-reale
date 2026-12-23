@@ -401,6 +401,15 @@ int main() {
                   !loaded[1].ok && loaded[1].message == "out of memory on CUDA0" && !measured.empty(),
               "plan file: the trials read back as they were saved");
         CHECK(!sd_calibration::load_plan(plan.string(), key_b, loaded), "plan file: another key finds nothing");
+        bool every_code = true;
+        for (const auto code : {SD_ERROR_OUT_OF_MEMORY, SD_ERROR_STEP_GUARD, SD_ERROR_SHARED_MEMORY}) {
+            auto failed       = trial("max", false, 0, 0, 0, 0);
+            failed.error      = code;
+            failed.error_name = sd_error_code_name(code);
+            every_code        = every_code && sd_calibration::save_plan(plan.string(), {{"name", "failed"}}, {failed}) &&
+                         sd_calibration::load_plan(plan.string(), {{"name", "failed"}}, loaded) && loaded.size() == 1 && loaded[0].error == code;
+        }
+        CHECK(every_code, "plan file: a failed trial keeps its reason, whatever it was");
         CHECK(sd_calibration::save_plan(plan.string(), key_b, {trial("max", true, 20, 1.0, 50, 50)}) &&
                   sd_calibration::load_plan(plan.string(), key_a, loaded) && sd_calibration::load_plan(plan.string(), key_b, loaded) &&
                   names(loaded) == "max",
@@ -505,6 +514,20 @@ int main() {
         CHECK(outcome.chosen && outcome.candidate == cand(Level::LITE) && outcome.within_limit && engine.calls == 3 &&
                   names(outcome.trials) == "max,balanced,lite",
               "calibrate: out of memory and over the limit, it goes on with lighter configurations");
+    }
+    {
+        Parsed p({"-m", "model.safetensors"});
+        FakeEngine engine;
+        engine.machine = resources(2, 16, 8);
+        FakeRun stopped, good;
+        stopped.ok    = false;
+        stopped.error = SD_ERROR_SHARED_MEMORY;
+        good.gpu      = 80;
+        engine.script = {stopped, good};
+        const sd_calibration::Outcome outcome =
+            sd_calibration::calibrate(p.ctx, p.gen, {{"name", "stopped"}}, quiet_settings(""), engine.hooks());
+        CHECK(outcome.chosen && !outcome.request_broken && outcome.candidate == cand(Level::BALANCED),
+              "calibrate: a trial stopped before shared memory is a lack of memory, not a broken request");
     }
     {
         Parsed p({"-m", "model.safetensors"});

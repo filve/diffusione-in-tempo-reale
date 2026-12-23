@@ -54,6 +54,9 @@ static GenerationFailure failure_of(sd_error_code_t code, const char* message) {
 static GenerationFailure oom() {
     return failure_of(SD_ERROR_OUT_OF_MEMORY, "unet ran out of memory");
 }
+static GenerationFailure shared_memory_stop() {
+    return failure_of(SD_ERROR_SHARED_MEMORY, "stopped before using shared system memory: ...\n- to go on: ...");
+}
 static GenerationFailure backend_failure() {
     return failure_of(SD_ERROR_BACKEND, "the backend failed");
 }
@@ -457,6 +460,27 @@ static void test_step_down() {
         CHECK(keeper.health_json()["last_error"].is_null(), "and it is not an error of the server");
     }
     {
+        // A run stopped before shared memory: the engine has already tried the lighter ways a profile could add.
+        Env env;
+        ContextKeeper keeper(base_params(), Level::MAX, settings(), env.hooks());
+        GenerationFailure failure;
+        keeper.start(failure);
+        Seen seen;
+        CHECK(!run_with(keeper, env, seen, [](const ContextKeeper::ContextView&) { return shared_memory_stop(); }, failure) &&
+                  seen.levels == std::vector<Level>({Level::MAX}) && env.loads.size() == 1,
+              "a run stopped before shared memory is answered at once: no profile makes its step smaller, and the cpu would take hours");
+        const json health = keeper.health_json();
+        CHECK(failure.code == SD_ERROR_SHARED_MEMORY && !failure.unavailable &&
+                  failure.message == shared_memory_stop().message,
+              "the client gets the whole explanation");
+        CHECK(health["status"] == "ok" && health["profile"] == "max" && counter(health, "step_downs") == 0 &&
+                  health["last_error"]["code"] == "shared_memory",
+              "the server stays as it was, and its health keeps the reason");
+        Seen later;
+        CHECK(run_with(keeper, env, later, succeed, failure) && later.levels == std::vector<Level>({Level::MAX}) && env.loads.size() == 1,
+              "a smaller request is served next by the same model");
+    }
+    {
         // A request that keeps running out of memory is served by the GPUs for as long as a level exists that lets them.
         Env env;
         ContextKeeper keeper(base_params(), Level::MAX, settings(), env.hooks());
@@ -716,6 +740,10 @@ static void test_reporting() {
               std::string(failure_code_name(failure_of(SD_ERROR_STEP_GUARD, "x"))) == "step_guard" &&
               !failure_is_recoverable(SD_ERROR_STEP_GUARD),
           "a run stopped by the step guard is 422 with the code step_guard, and no lighter profile helps it");
+
+    CHECK(failure_http_status(shared_memory_stop()) == 503 &&
+              std::string(failure_code_name(shared_memory_stop())) == "shared_memory" && !failure_is_recoverable(SD_ERROR_SHARED_MEMORY),
+          "a run stopped before shared memory is 503 with the code shared_memory, and no lighter profile helps it");
 
     {
         httplib::Response res;
