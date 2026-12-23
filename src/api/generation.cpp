@@ -40,6 +40,8 @@ namespace sd::api {
                  {"auto_fit", settings.auto_fit}, {"batched_cfg", settings.batched_cfg}, {"enable_mmap", settings.enable_mmap}, {"eager_load", settings.eager_load}, {"disable_prefetch", settings.disable_prefetch}, {"disable_segmented_compute", settings.disable_segmented_compute}, {"disable_backend_fallback", settings.disable_backend_fallback}})
             execution.set(key, enabled ? "true" : "false");
         execution.set("memory_guard", std::to_string(settings.memory_guard));
+        if (settings.shared_memory)
+            execution.set("shared_memory", settings.shared_memory);
         sd::backend_fit::MultiGpuMode multi_gpu = sd::backend_fit::MultiGpuMode::AUTO;
         if (!sd::backend_fit::parse_multi_gpu_mode(settings.multi_gpu ? settings.multi_gpu : "", multi_gpu))
             throw dgl::Error(SD_STATUS_INVALID_ARGUMENT, std::string("multi_gpu must be 'auto', 'on' or 'off' (got '") + settings.multi_gpu + "')");

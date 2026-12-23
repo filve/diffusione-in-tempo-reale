@@ -51,6 +51,8 @@ struct DeviceMemoryRequest {
     // Bytes freed on the device that its driver does not report yet (Vulkan heap usage lags frees): the
     // memory guard counts them as free.
     size_t unreported_free_bytes = 0;
+    // The name of the graph to run, null for a load of weights: the message of a stop before shared memory says it.
+    const char* graph = nullptr;
 
     // Runtime buffers only; the manager accounts for weights separately.
     size_t runtime_peak_bytes() const {
@@ -93,6 +95,8 @@ struct DeviceMemoryCapacity {
     size_t overcommitted_bytes = 0;
     bool valid                 = true;
     bool wrapped_device_report = false;
+    // The part of required_device_bytes kept free for what the request does not count.
+    size_t margin_bytes = 0;
     std::vector<BufferPoolState> pools;
     std::vector<DeviceHeadroom> devices;
 

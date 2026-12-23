@@ -554,6 +554,13 @@ ArgOptions SDContextParams::get_options() {
          0,
          &multi_gpu},
         {"",
+         "--shared-memory",
+         "what to do when a graphics card has no room for an allocation and its driver would put the rest in shared system memory, much slower: "
+         "auto (default; stop on Windows with CUDA and Vulkan, elsewhere let the driver decide), stop (stop on every graphics card) or allow (go on). "
+         "A run that stops says how much was missing and what to change",
+         0,
+         &shared_memory},
+        {"",
          "--layer-split-fill",
          "how a module split over several devices fills them: auto (default; --auto-fit picks the way that keeps more modules on the GPUs, "
          "proportional on a tie; a split given with --backend is proportional over discrete GPUs and fill-first as soon as an integrated GPU "
@@ -1094,6 +1101,15 @@ bool SDContextParams::validate(SDMode mode, bool require_model) {
         }
     }
 
+    if (!shared_memory.empty()) {
+        std::string policy = shared_memory;
+        std::transform(policy.begin(), policy.end(), policy.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (policy != "auto" && policy != "allow" && policy != "stop") {
+            LOG_ERROR("error: --shared-memory must be one of auto, allow, stop (got '%s')", shared_memory.c_str());
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -1186,6 +1202,7 @@ std::string SDContextParams::to_string() const {
         << "  split_mode: \"" << split_mode << "\",\n"
         << "  multi_gpu: \"" << multi_gpu << "\",\n"
         << "  layer_split_fill: \"" << layer_split_fill << "\",\n"
+        << "  shared_memory: \"" << shared_memory << "\",\n"
         << "  device_health: \"" << device_health << "\",\n"
         << "  model_args: \"" << model_args << "\",\n"
         << "  auto_fit: " << auto_fit << ",\n"
@@ -1215,6 +1232,7 @@ bool SDContextParams::configure_dgl(sd_dgl_ctx_t* ctx) const {
     return (!max_vram || sd_dgl_ctx_set(ctx, "max_vram", max_vram->c_str())) &&
            (!max_ram || max_ram->empty() || sd_dgl_ctx_set(ctx, "max_ram", max_ram->c_str())) &&
            (!linear_type || sd_dgl_ctx_set(ctx, "linear_type", linear_type->c_str())) &&
+           (shared_memory.empty() || sd_dgl_ctx_set(ctx, "shared_memory", shared_memory.c_str())) &&
            set("auto_fit", auto_fit) &&
            set("conditioning_cache_size", conditioning_cache_size) &&
            set("batched_cfg", batched_cfg) &&
@@ -1296,6 +1314,7 @@ SDOptPtr SDContextParams::to_context_opt() {
     opt.set_string("split_mode", split_mode);
     opt.set_string("multi_gpu", multi_gpu);
     opt.set_string("layer_split_fill", layer_split_fill);
+    opt.set_string("shared_memory", shared_memory);
     opt.set_int("memory_guard", memory_guard);
     opt.set_bool("disable_backend_fallback", disable_backend_fallback);
     opt.set_bool("auto_fit", auto_fit);
@@ -3134,5 +3153,6 @@ std::string last_error_text() {
     if (code == SD_ERROR_NONE) {
         return "";
     }
-    return std::string(sd_error_code_name(code)) + ": " + message;
+    const std::string text = message;
+    return std::string(sd_error_code_name(code)) + ": " + text.substr(0, text.find('\n'));
 }

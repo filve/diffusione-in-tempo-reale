@@ -37,7 +37,8 @@ struct CancelToken {
     std::atomic<bool> requested{false};
 };
 
-// Out of memory and backend failures are the ones a lighter configuration can get around.
+// Out of memory and backend failures are the ones a lighter configuration can get around. A run stopped before shared
+// memory is not: the engine had already tried one guidance branch at a time and the smallest VAE tiles.
 bool failure_is_recoverable(sd_error_code_t code);
 // "out_of_memory", "backend", "model_file", "invalid_argument", "unavailable", ..., and
 // "generation_failed" for failures without a more specific cause.

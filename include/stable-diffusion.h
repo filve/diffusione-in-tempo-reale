@@ -402,8 +402,10 @@ SD_API void sd_dgl_ctx_free(sd_dgl_ctx_t* ctx);
 // n_threads, auto_fit, enable_mmap, eager_load, disable_prefetch, disable_segmented_compute,
 // embed_metadata (default on for DGL image/video saves), log_execution_time
 // (default on for total DGL graph execution time),
-// memory_guard (0-100: weights are released until a device's memory use is under this percent; 0 is off) and
-// disable_backend_fallback (a backend that cannot be initialized fails the load instead of using the CPU).
+// memory_guard (0-100: weights are released until a device's memory use is under this percent; 0 is off),
+// disable_backend_fallback (a backend that cannot be initialized fails the load instead of using the CPU) and
+// shared_memory (auto, allow or stop: whether a run may go on when its driver would put memory the graphics card has
+// no room for in system RAM; auto, the default, stops on Windows with CUDA and Vulkan).
 // Threading, placement and weight-loading options invalidate cached models when changed.
 SD_API bool sd_dgl_ctx_set(sd_dgl_ctx_t* ctx, const char* key, const char* value);
 
@@ -708,6 +710,9 @@ enum sd_error_code_t {
     SD_ERROR_CANCELLED,         // stopped on request through sd_cancel_generation(); not a failure of the system
     SD_ERROR_STEP_GUARD,        // stopped by the step guard: the sampling could only give a black or flat picture;
                                 // the message says why and what to change (generation option step_guard)
+    SD_ERROR_SHARED_MEMORY,     // stopped before an allocation the driver would have put in shared system memory; the
+                                // status is SD_STATUS_OUT_OF_MEMORY and the message, several lines long, has the
+                                // figures and what to change (context option shared_memory)
 };
 
 // Returns the reason of the latest failed call made by this thread. When message is not null it receives

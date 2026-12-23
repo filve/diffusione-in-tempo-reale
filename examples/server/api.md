@@ -78,6 +78,7 @@ A generation that cannot be served is answered the same way by all three API fam
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | `503 Service Unavailable` | `out_of_memory` | The machine ran out of memory, even after the server tried the lighter configurations described below. Retry later, or send a smaller request. |
+| `503 Service Unavailable` | `shared_memory` | The graphics card has no room for the request, and the server stopped [before using shared system memory](../../docs/guides/performance.md#stay-out-of-shared-memory---shared-memory). `error`, several lines long, says how much was missing, who holds the memory and what to change. |
 | `503 Service Unavailable` | `unavailable` | The server has no usable model at this moment, for example because loading it again after a failure did not succeed yet. `cause` holds the reason. |
 | `503 Service Unavailable` | `busy` | The model was in use. |
 | `503 Service Unavailable` | `halted` | The guardian has stopped all work: a component is reported critical, or device health excludes every compute device (see [Device health and the guardian](#device-health-and-the-guardian)). A generation that was running when the server halted ends the same way. |
@@ -121,6 +122,10 @@ the same request again. An out-of-memory failure moves down the ladder of profil
 | `lite-disk` | weights are streamed from disk (`--params-backend disk`) instead of being kept in memory; `--eager-load` is switched off |
 | `lite-hybrid` | the text encoder is computed on the CPU; everything else keeps its device |
 | `lite-cpu` | everything is computed on the CPU |
+
+A run the engine stopped before [shared memory](../../docs/guides/performance.md#stay-out-of-shared-memory---shared-memory)
+(`shared_memory`) does not move down: the engine has already tried what a lighter profile would add, so the answer
+comes at once and the model stays loaded.
 
 Up to `lite-disk` all the computing stays on the GPUs: those profiles save memory by working in smaller pieces and by
 reading weights again from RAM or disk, which costs time but does not hand the work to the CPU. The CPU takes a share
@@ -1831,7 +1836,7 @@ Example failed job:
 }
 ```
 
-`error.code` is `generation_failed` when the cause is not known, or one of `out_of_memory`, `model_file`,
+`error.code` is `generation_failed` when the cause is not known, or one of `out_of_memory`, `shared_memory`, `model_file`,
 `backend`, `invalid_argument`, `step_guard`, `busy` or `unavailable` (see [Failures and recovery](#failures-and-recovery)).
 A job that failed for lack of memory has already been tried on every lighter profile the server could use.
 

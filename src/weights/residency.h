@@ -6,6 +6,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -18,6 +19,7 @@
 #include "weights/device_residency_manager.h"
 #include "weights/prefetcher.h"
 #include "weights/reclaim_planner.h"
+#include "weights/shared_memory.h"
 #include "weights/store.h"
 #include "weights/weight_reader.h"
 
@@ -166,6 +168,12 @@ namespace sd::weights {
         // no memory guard is set, or every weight stays resident once loaded.
         bool segmenting_can_save_memory(const std::vector<ggml_tensor*>& params, ggml_backend_t compute_backend) const;
 
+        // Stop before shared memory: a reservation fails when the driver would put part of it in system RAM.
+        void set_shared_memory_policy(SharedMemoryPolicy policy) { shared_memory_policy_ = policy; }
+        // The figures of the stop, until the next reservation that has no other way to go; null when there was none.
+        const SharedMemoryStop* shared_memory_stop() const { return shared_memory_stop_ ? &*shared_memory_stop_ : nullptr; }
+        void clear_shared_memory_stop() { shared_memory_stop_.reset(); }
+
         static bool tensor_shape_supports_split_buffer(const ggml_tensor* tensor);
         static ggml_backend_buffer_type_t split_buffer_type_for(const TensorState& state);
         static bool has_lora_int8_pair(const TensorState& state);
@@ -216,6 +224,9 @@ namespace sd::weights {
         DeviceMemoryRequest memory_guard_request(const DeviceMemoryRequest& request,
                                                  const std::vector<ggml_tensor*>& required_params) const;
         DeviceMemoryRequest with_streamed_weights(DeviceMemoryRequest request, const std::vector<TensorState*>& states) const;
+        // For a request that fits its budget and not the device: true, with shared_memory_stop() set, when it must fail
+        // instead of going on to the allocation.
+        bool stop_before_shared_memory(const DeviceMemoryRequest& request, const std::vector<ggml_tensor*>& required_params, DeviceMemoryCapacity capacity);
         void commit_merged(const std::vector<TensorState*>& states);
 
         // Merges the pending LoRA versions of a request's weights; reports whether device memory stopped it, and why.
@@ -360,6 +371,8 @@ namespace sd::weights {
         std::unordered_set<uintptr_t> runtime_owners_;
         mutable std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> host_backend_{nullptr, ggml_backend_free};
         sd::MemoryWatchdog memory_watchdog_;
+        SharedMemoryPolicy shared_memory_policy_ = SharedMemoryPolicy::Auto;
+        std::optional<SharedMemoryStop> shared_memory_stop_;
     };
 }
 

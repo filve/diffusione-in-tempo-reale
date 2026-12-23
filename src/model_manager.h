@@ -162,6 +162,9 @@ public:
     }
     void set_prefetch_disabled(bool disabled) { default_resource_.prefetch_disabled_ = disabled; }
     void set_memory_guard_percent(int percent) { residency_.set_memory_guard_percent(percent); }
+    void set_shared_memory_policy(sd::weights::SharedMemoryPolicy policy) { residency_.set_shared_memory_policy(policy); }
+    const sd::weights::SharedMemoryStop* shared_memory_stop() const { return residency_.shared_memory_stop(); }
+    void clear_shared_memory_stop() { residency_.clear_shared_memory_stop(); }
     void set_enable_mmap(bool enable_mmap) { default_resource_.enable_mmap_ = enable_mmap; }
     void set_writable_mmap(bool writable_mmap) { default_resource_.writable_mmap_ = writable_mmap; }
     void set_common_ignore_tensors(std::set<std::string> ignore_tensors);

@@ -117,7 +117,8 @@ bool calibrate_cli_request(SDMode mode,
 
 void forget_failed_calibration(const CliCalibration& calibration) {
     const sd_error_code_t error = sd_get_last_error_code(nullptr, 0);
-    if (!calibration.used || calibration.plan_path.empty() || (error != SD_ERROR_OUT_OF_MEMORY && error != SD_ERROR_BACKEND)) {
+    if (!calibration.used || calibration.plan_path.empty() ||
+        (error != SD_ERROR_OUT_OF_MEMORY && error != SD_ERROR_SHARED_MEMORY && error != SD_ERROR_BACKEND)) {
         return;
     }
     if (sd_calibration::forget_plan(calibration.plan_path, calibration.key)) {

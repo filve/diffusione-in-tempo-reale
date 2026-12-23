@@ -50,19 +50,23 @@ EX="examples/common/common.cpp examples/common/log.cpp examples/common/media_io.
 cc -c thirdparty/zip.c -o "$T/zip.o" >"$T/zip.compile.log" 2>&1 || { echo "thirdparty/zip.c does not build, see $T/zip.compile.log" >&2; exit 1; }
 
 failed=0
-run() { # name, compile command
+build() { # name, compile command
     local name=$1
     shift
     if [ ! -f "test/$name.cpp" ]; then
         printf 'FAIL  %-28s test/%s.cpp is missing\n' "$name" "$name"
         failed=$((failed + 1))
-        return
+        return 1
     fi
     if ! eval "$@" >"$T/$name.compile.log" 2>&1; then
         printf 'FAIL  %-28s does not build, see %s\n' "$name" "$T/$name.compile.log"
         failed=$((failed + 1))
-        return
+        return 1
     fi
+}
+run() { # name, compile command
+    build "$@" || return
+    local name=$1
     local start=$SECONDS
     timeout 600 "$T/$name" >"$T/$name.run.log" 2>&1
     local rc=$?
@@ -89,8 +93,13 @@ run step_guard_test "c++ $FL test/step_guard_test.cpp $LIBS -o $T/step_guard_tes
 run resolution_plan_test "c++ $FL test/resolution_plan_test.cpp $LIBS -o $T/resolution_plan_test"
 run layer_split_fill_test "c++ $FL test/layer_split_fill_test.cpp $LIBS -o $T/layer_split_fill_test"
 run device_health_test "c++ $FL test/device_health_test.cpp $LIBS -o $T/device_health_test"
+run shared_memory_test "c++ $FL -I$G/../src test/shared_memory_test.cpp $LIBS -o $T/shared_memory_test"
 run device_health_option_test "c++ -std=c++17 -O1 -Iexamples -Iinclude -Ithirdparty -Isrc test/device_health_option_test.cpp $EX $LIBS -o $T/device_health_option_test"
 run server_guardian_test "c++ -std=c++17 -O1 -Iexamples -Iexamples/server -Iinclude -Ithirdparty -Isrc test/server_guardian_test.cpp examples/server/guardian.cpp examples/common/log.cpp $LIBS -o $T/server_guardian_test"
+
+# Built with the others and run apart, because it needs the model of test/make_sd15_synth.py.
+build shared_memory_e2e "c++ $FL -I$G/../src test/shared_memory_e2e.cpp $LIBS -o $T/shared_memory_e2e" &&
+    printf 'built %-28s run it with the synthetic model\n' shared_memory_e2e
 
 if [ $failed -eq 0 ]; then
     echo "all unit-test programs passed"
